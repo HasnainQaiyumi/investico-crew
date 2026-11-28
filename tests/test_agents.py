@@ -65,7 +65,7 @@ class HabitsTest(unittest.TestCase):
         _o, st1, n1 = habits.analyse(first, {}, {}, TODAY + timedelta(days=1))
         _o, st2, n2 = habits.analyse(second, {}, st1, TODAY + timedelta(days=1))
         self.assertEqual(n1, 70 * 3)
-        self.assertEqual(n2, 70 * 3)                         # only the 70 new days are learned; the overlap is not counted twice
+        self.assertEqual(n2, 68 * 3)                         # only the new settled days are learned; the overlap is not counted twice
         _o, once, _n = habits.analyse({"days": full}, {}, {}, TODAY + timedelta(days=1))
         for k in once:
             self.assertAlmostEqual(once[k]["mean"], st2[k]["mean"], places=9)
@@ -81,9 +81,33 @@ class HabitsTest(unittest.TestCase):
         self.assertGreater(sd, 0)
         self.assertFalse(habits.ew_learn(st, "wd0", start, 999.0))   # an old day is never learned again
 
-    def test_today_is_not_learned(self):
+    def test_today_and_unsettled_days_are_not_learned(self):
         _o, st, n = habits.analyse(summary(), PROFILE, {}, TODAY)
-        self.assertEqual(n, 69 * 3)
+        self.assertEqual(n, 67 * 3)                          # not today, not the 2 days before it
+
+    def test_late_bank_data_is_learned_once_it_arrives(self):
+        rows = days(60, base=100.0, evening=20.0, delivery=10.0)
+        for r in rows:                                          # a flat 100 a day, so the right mean is exactly 100
+            r["spendAed"] = 100.0
+        lagged = [dict(r, spendAed=0.0) if i >= 57 else r for i, r in enumerate(rows)]   # three quiet days: emails behind
+        _o, st, n = habits.analyse({"days": lagged}, {}, {}, TODAY + timedelta(days=1))
+        self.assertEqual(n, 0)                                  # the data looks behind: nothing is learned
+        self.assertEqual(_o["learning"], "paused")
+        out, st, n = habits.analyse({"days": rows}, {}, st, TODAY + timedelta(days=1))
+        self.assertEqual(out["learning"], "on")
+        self.assertEqual(n, 58 * 3)
+        for i in range(7):
+            self.assertAlmostEqual(habits.ew_view(st["wd%d" % i])[0], 100.0)       # the corrected days, not the zeros
+
+    def test_payday_window_uses_real_dates(self):
+        from datetime import date
+        a = habits.after_payday
+        self.assertEqual([a(date(2026, 12, d), 28) for d in (1, 2, 3)], [True, True, False])     # after a 30-day November
+        self.assertEqual([a(date(2026, 3, d), 28) for d in (4, 5)], [True, False])               # after February
+        self.assertTrue(a(date(2026, 2, 28), 31))                                                # paid on the last day of February
+        self.assertTrue(a(date(2026, 12, 4), 30))
+        self.assertFalse(a(date(2026, 12, 5), 30))
+        self.assertFalse(a(date(2026, 12, 9), 10))
 
 
 class FreedomTest(unittest.TestCase):
@@ -158,6 +182,27 @@ class FreedomTest(unittest.TestCase):
         freedom.run(ctx_for(st, "freedom"))
         self.assertEqual(st.get(freedom.OUT)["needs"], "summary")
 
+    def test_slow_saver_matches_the_knowledge_app(self):
+        # Knowledge's money.freedom_sim(0, 1000, 1_500_000, 30) with 10,000 paths: reached 59.5%, yearsMid 36.1 (433 months),
+        # yearsGood 27.7, yearsBad None. The crew must give the same answer (quantiles over the futures that get there).
+        inp = dict(self.INP, invested=0, saving=1000, target=1_500_000, gap=0, age=30)
+        q, se = freedom.summary_of(freedom.simulate(inp, 4000, "slow"))
+        self.assertTrue(0.55 <= q["reached"] <= 0.65, q)
+        self.assertTrue(420 <= q["p50"] <= 445, q)
+        self.assertTrue(320 <= q["p10"] <= 345, q)
+        self.assertIsNone(q["p90"])                                         # 10%+ never reach it within 45 years
+        self.assertIsNotNone(se)
+        never = {freedom.MAX_MONTHS + 1: 10}
+        self.assertEqual(freedom.summary_of(never)[0], {"p10": None, "p50": None, "p90": None, "reached": 0.0})
+
+    def test_inputs_are_rounded_to_significant_figures(self):
+        self.assertEqual(freedom.sig(8642), 8640.0)
+        self.assertEqual(freedom.sig(1_834_567), 1_830_000.0)
+        self.assertEqual(freedom.sig(0), 0.0)
+        a = freedom.plan_inputs(summary(investedAed=123_400), PROFILE, NOW)[0]
+        b = freedom.plan_inputs(summary(investedAed=123_420), PROFILE, NOW)[0]
+        self.assertEqual(freedom.inputs_hash(a), freedom.inputs_hash(b))   # small drift keeps the histogram
+
     def test_inputs_follow_the_knowledge_rules(self):
         inp, needs = freedom.plan_inputs(summary(), PROFILE, NOW)
         self.assertIsNone(needs)
@@ -174,27 +219,105 @@ class FreedomTest(unittest.TestCase):
 
 class WatcherTest(unittest.TestCase):
     def test_checks(self):
-        items = watcher.checks(summary(), None, TODAY, NOW)
+        items = watcher.checks(summary(), TODAY, NOW)
         kinds = {i["kind"]: i for i in items}
         self.assertEqual(set(kinds), {"due", "utilisation"})
         self.assertEqual(kinds["due"]["level"], "urgent")
         self.assertEqual(kinds["due"]["id"], "due-2026-03-11-0")
-        self.assertIn("4,000 AED is due tomorrow", kinds["due"]["line"])
+        self.assertIn("4,000 AED is due on 2026-03-11, and the last statement was not paid in full", kinds["due"]["line"])
+        self.assertNotIn("tomorrow", kinds["due"]["line"])                     # a frozen 'tomorrow' would go stale
+        self.assertEqual(kinds["due"]["ttlH"], 36)                             # gone at the end of the due day
         self.assertIn("90%", kinds["utilisation"]["line"])
+        self.assertNotIn("expensive", kinds["utilisation"]["line"])
         stale = summary(freshness={"daysSinceLast": 5, "quietDays": 5})
-        self.assertIn("data", {i["kind"] for i in watcher.checks(stale, None, TODAY, NOW)})
+        self.assertIn("data", {i["kind"] for i in watcher.checks(stale, TODAY, NOW)})
         paid = summary(cards=[{"owedAed": 4000, "dueDate": "2026-03-11", "paidInFull": True, "limitAed": 50000}])
-        self.assertEqual(watcher.checks(paid, None, TODAY, NOW), [])
-        hb = {"anomalies": [{"day": "2026-03-09", "kind": "evening", "aed": 300.0, "z": 4.2, "median": 20.0, "sameWeekday": False},
-                            {"day": "2026-03-08", "kind": "day", "aed": 5.0, "z": -3.5, "median": 100.0, "sameWeekday": True}]}
-        got = [i for i in watcher.checks(summary(cards=[]), hb, TODAY, NOW)]
-        self.assertEqual([i["id"] for i in got], ["anomaly-evening-2026-03-09"])     # a quiet day is not a warning
+        self.assertEqual(watcher.checks(paid, TODAY, NOW), [])
+        unknown = summary(cards=[{"name": "Card C", "owedAed": 4000, "dueDate": "2026-03-11", "paidInFull": None, "limitAed": 50000}])
+        due = watcher.checks(unknown, TODAY, NOW)[0]
+        self.assertEqual(due["level"], "urgent")
+        self.assertNotIn("not paid in full", due["line"])                       # no flag: no claim about the last statement
+        self.assertIn("Pay it in full to keep it free", due["line"])
+        self.assertEqual(watcher.until_end_of(TODAY, NOW), 12)
+        self.assertEqual(watcher.until_end_of(TODAY - timedelta(days=1), NOW), 1.0)
+
+    def test_fetch_refuses_redirects_and_keeps_the_token_home(self):
+        import http.server
+        import threading
+        got = []
+
+        class Elsewhere(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"averages": {}}')
+
+            def log_message(self, *a):
+                pass
+
+        other = http.server.HTTPServer(("127.0.0.1", 0), Elsewhere)
+
+        class Redirector(Elsewhere):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:%d/steal" % other.server_port)
+                self.end_headers()
+
+        first = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+        big = {"n": 0}
+
+        class Big(Elsewhere):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"days": "' + b"x" * (watcher.MAX_BYTES + 10) + b'"}')
+                big["n"] += 1
+
+        third = http.server.HTTPServer(("127.0.0.1", 0), Big)
+        for srv in (other, first, third):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(Exception):
+                watcher.fetch_summary("http://127.0.0.1:%d/summary" % first.server_port, "t" * 40, timeout=5)
+            self.assertEqual(got, [])                                        # the redirect was never followed
+            with self.assertRaises(ValueError):
+                watcher.fetch_summary("http://127.0.0.1:%d/summary" % third.server_port, "t" * 40, timeout=5)
+            self.assertEqual(big["n"], 1)
+            self.assertEqual(watcher.fetch_summary("http://127.0.0.1:%d/ok" % other.server_port, "t" * 40, timeout=5),
+                             {"averages": {}})
+            self.assertEqual(got, ["Bearer " + "t" * 40])
+        finally:
+            for srv in (other, first, third):
+                srv.shutdown()
+                srv.server_close()
+
+    def test_watcher_no_longer_reposts_habits_anomalies(self):
+        st = LocalStore(tempfile.mkdtemp())
+        seed(st, summary(cards=[]))
+        st.put(habits.OUT, {"anomalies": [{"day": "2026-03-09", "kind": "evening", "aed": 300.0, "z": 4.2, "median": 20.0,
+                                           "sameWeekday": False}]})
+        watcher.run(ctx_for(st, "watcher"))
+        self.assertEqual([i for i in B.live(st.get(B.BOARD), NOW) if i["agent"] == "watcher" and i["kind"] == "evening"], [])
 
     def test_fetch_saves_only_a_newer_summary(self):
         st = LocalStore(tempfile.mkdtemp())
         seed(st)
         env = {"MONEY_SUMMARY_URL": "https://tracker.example/api/summary", "MONEY_AGENT_TOKEN": "t" * 40}
         newer = summary(asOf="2026-03-10T11:00:00+00:00", liquidAed=1)
+        real_update = st.update
+
+        def racing_update(path, fn, default=None):          # the app saves a still newer read between our fetch and our write
+            if path == inputs.SUMMARY:
+                st.put(inputs.SUMMARY, summary(asOf="2026-03-10T11:30:00+00:00", liquidAed=3))
+            return real_update(path, fn, default)
+        with mock.patch.dict(os.environ, env), mock.patch.object(watcher, "fetch_summary", return_value=newer), \
+                mock.patch.object(st, "update", side_effect=racing_update):
+            watcher.run(ctx_for(st, "watcher"))
+        self.assertEqual(st.get(inputs.SUMMARY)["liquidAed"], 3)                  # the newer one is kept
+        seed(st)
         with mock.patch.dict(os.environ, env), mock.patch.object(watcher, "fetch_summary", return_value=newer) as f:
             watcher.run(ctx_for(st, "watcher"))
             self.assertEqual(f.call_args[0][:2], (env["MONEY_SUMMARY_URL"], env["MONEY_AGENT_TOKEN"]))
@@ -231,8 +354,9 @@ class ConductorTest(unittest.TestCase):
         self.assertNotIn("subs", by)                                             # 'ok' never becomes a focus
         self.assertEqual(by["evening"]["agree"], 2)
         self.assertEqual(by["evening"]["sources"], ["habits", "knowledge"])
-        self.assertAlmostEqual(by["evening"]["score"], round(2 * math.log10(10) * 1.5, 4))
-        self.assertAlmostEqual(by["cards"]["score"], round(3 * math.log10(610), 4))
+        self.assertAlmostEqual(by["evening"]["score"], round(math.log10(10) * 1.5, 4))
+        self.assertAlmostEqual(by["cards"]["score"], round(math.log10(610), 4))
+        self.assertEqual([r["level"] for r in ranked], ["urgent", "urgent", "watch"])
         plan = conductor.make_plan(ranked, NOW)
         self.assertEqual(plan["focus"]["kind"], ranked[0]["kind"])
         self.assertLessEqual(len(plan["next"]), 3)
@@ -246,6 +370,35 @@ class ConductorTest(unittest.TestCase):
         two = [{"kind": "b", "level": "watch", "line": "y", "aedYear": 100, "source": "s1"},
                {"kind": "b", "level": "watch", "line": "y", "aedYear": None, "source": "s2"}]
         self.assertEqual(conductor.rank(one + two)[0]["kind"], "b")
+
+    def test_level_comes_before_money(self):
+        sigs = [{"kind": "delivery", "level": "watch", "line": "d", "aedYear": 6000, "source": "knowledge"},
+                {"kind": "delivery", "level": "watch", "line": "d", "aedYear": None, "source": "habits"},
+                {"kind": "due", "level": "urgent", "line": "c", "aedYear": 0, "source": "watcher"},
+                {"kind": "cards", "level": "urgent", "line": "i", "aedYear": 1000, "source": "knowledge"}]
+        ranked = conductor.rank(sigs)
+        self.assertEqual([r["kind"] for r in ranked], ["cards", "due", "delivery"])     # an urgent item with no money beats a watch
+
+    def test_mirrored_rules_are_not_a_second_voice(self):
+        sigs = [{"kind": "due", "level": "urgent", "line": "a", "aedYear": None, "source": "knowledge"},
+                {"kind": "due", "level": "urgent", "line": "b", "aedYear": None, "source": "watcher"},
+                {"kind": "data", "level": "note", "line": "c", "aedYear": None, "source": "watcher"}]
+        by = {r["kind"]: r for r in conductor.rank(sigs)}
+        self.assertEqual(by["due"]["agree"], 1)                  # the watcher applies the app's own rule to the same summary
+        self.assertEqual(by["due"]["sources"], ["knowledge", "watcher"])
+        self.assertEqual(by["data"]["agree"], 1)
+        self.assertEqual(conductor.why(by["due"]), "1 agent flagged it")
+
+    def test_old_knowledge_triage_is_left_out(self):
+        st = LocalStore(tempfile.mkdtemp())
+        st.put(inputs.LATEST, dict(LATEST, made=(NOW - timedelta(hours=20)).isoformat()))
+        conductor.run(ctx_for(st, "conductor"))
+        p = st.get(R.PLAN)
+        self.assertEqual(p["focus"]["kind"], "calm")
+        self.assertEqual(p["skipped"], ["knowledge:old"])
+        st.put(inputs.LATEST, {k: v for k, v in LATEST.items() if k != "made"})
+        conductor.run(ctx_for(st, "conductor"))
+        self.assertEqual(st.get(R.PLAN)["skipped"], ["knowledge:undated"])
 
     def test_run_writes_plan_and_calm(self):
         st = LocalStore(tempfile.mkdtemp())
@@ -296,7 +449,7 @@ class FullTickTest(unittest.TestCase):
             self.assertEqual(set(rec), {"at", "ms", "ok", "code", "every", "next", "fails"})
             self.assertTrue(rec["ok"], rec)
         self.assertEqual(set(st.get("crew/health.json")), {"at", "ok", "late", "failing", "host", "ticks24h"})
-        self.assertEqual(set(st.get(R.PLAN)), {"at", "focus", "next", "agree", "sources"})
+        self.assertEqual(set(st.get(R.PLAN)), {"at", "focus", "next", "agree", "sources", "skipped"})
         for it in st.get(B.BOARD)["items"]:
             self.assertEqual(set(it), {"id", "agent", "at", "level", "kind", "line", "aedYear", "ttlH"})
         self.assertEqual(set(st.get(watcher.OUT)), {"at", "summaryAt", "fresh", "new"})

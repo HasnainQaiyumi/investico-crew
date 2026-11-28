@@ -9,6 +9,7 @@ Without either the command says so in one line and exits 0 (a fork without secre
 """
 import argparse
 import sys
+from datetime import timezone
 
 from . import runtime
 from .runtime import say
@@ -22,6 +23,13 @@ def _store(args):
     return st
 
 
+def _when(s):
+    """A stored time as a safe token (minutes, UTC), or 'now'; never the stored text itself."""
+    from .util import parse_iso
+    t = parse_iso(s)
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ") if t else "now"
+
+
 def status(store, out=None):
     from .board import BOARD, live
     from .util import utcnow
@@ -31,7 +39,7 @@ def status(store, out=None):
         r = (runs.get("agents") or {}).get(a.id) or {}
         say("agent", a.id, "every=%d" % a.every, "ok=%s" % ("-" if not r else int(bool(r.get("ok")))),
             "code=" + runtime.safe_code(r.get("code") or "never"), "ms=%d" % int(r.get("ms") or 0), "fails=%d" % int(r.get("fails") or 0),
-            "next=" + (r.get("next") or "now"), out=out)
+            "next=" + _when(r.get("next")), out=out)
     h = store.get("crew/health.json") or {}
     say("health", "ok=%s" % ("-" if not h else int(bool(h.get("ok")))), "late=%d" % len(h.get("late") or []),
         "failing=%d" % len(h.get("failing") or []), "ticks24h=%d" % int(h.get("ticks24h") or 0), out=out)
@@ -74,6 +82,9 @@ def main(argv=None):
         return 0
     except StoreError:
         say("store_error")       # the message could name a path; the type is enough in a public log
+        return 1
+    except Exception as e:  # noqa: BLE001 (no traceback: its message could quote a stored value, and the log is public)
+        say("error", runtime.safe_code(type(e).__name__))
         return 1
 
 

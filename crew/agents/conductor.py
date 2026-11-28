@@ -1,12 +1,15 @@
 """Conductor: turns everything the crew (and the Knowledge app's money agent) noticed into one focus and up to three next steps.
 
-Sources: the live board items (each from an agent) and money/latest.json `triage` (source 'knowledge'). Items are grouped by
-`kind`. A kind's score is
+Sources: the live board items (each from an agent) and money/latest.json `triage` (source 'knowledge'), the latter only while
+its `made` is at most TRIAGE_MAX_H (12) hours old: older lines (its own 'due tomorrow' among them) may no longer be true, so they
+are left out and the plan says so in `skipped`. Items are grouped by `kind` and ranked the way the app triages: by level first
+(urgent, watch, note), and only within a level by
 
-    level weight (urgent 3, watch 2, note 1, ok 0)  x  log10(10 + money at stake a year)  x  (1 + 0.5 x (agree - 1))
+    log10(10 + money at stake a year)  x  (1 + 0.5 x (agree - 1))
 
-using the highest level and the largest yearly figure in the group, where `agree` is how many different sources point at that
-kind. 'ok' items never become a focus. The plan (crew/plan.json) is what keeps the crew aligned: every agent gets it as ctx.plan,
+using the highest level and the largest yearly figure in the group. `agree` counts independent evidence: the watcher's 'due' and
+'data' items apply the app's own rules to the same summary, so next to the app's item of that kind they are not a second voice.
+'ok' items never become a focus. The plan (crew/plan.json) is what keeps the crew aligned: every agent gets it as ctx.plan,
 and the board skips a non-urgent post of the focus's kind while one is already live.
 """
 import math
@@ -14,9 +17,23 @@ import math
 from .. import board as board_mod
 from .. import inputs
 from ..runtime import PLAN, Agent, register
-from ..util import aed, iso
+from ..util import aed, iso, parse_iso, timedelta
 
 WEIGHT = board_mod.LEVELS
+TRIAGE_MAX_H = 12
+MIRRORS = {"due": {"watcher"}, "data": {"watcher"}}     # kind -> crew agents that apply the app's own rule for that kind
+
+
+def triage_of(latest, now):
+    """(the app's triage, or None, and why it was left out: None | 'old' | 'undated')."""
+    if not isinstance(latest, dict) or not latest.get("triage"):
+        return None, None
+    made = parse_iso(latest.get("made"))
+    if made is None:
+        return None, "undated"
+    if now - made > timedelta(hours=TRIAGE_MAX_H):
+        return None, "old"
+    return latest["triage"], None
 
 
 def signals(board_items, triage):
@@ -44,14 +61,15 @@ def rank(sigs):
     out = []
     for kind, g in groups.items():
         sources = sorted({s["source"] for s in g if s.get("source")})
-        agree = len(sources)
+        voices = set(sources) - (MIRRORS.get(kind, set()) if "knowledge" in sources else set())
+        agree = max(1, len(voices))
         w = max(WEIGHT[s["level"]] for s in g)
         money = max(_money(s.get("aedYear")) for s in g)
         best = max(g, key=lambda s: (WEIGHT[s["level"]], _money(s.get("aedYear")), s.get("source") == "knowledge"))
-        score = w * math.log10(10 + money) * (1 + 0.5 * (agree - 1))
+        score = math.log10(10 + money) * (1 + 0.5 * (agree - 1))
         out.append({"kind": kind, "score": round(score, 4), "agree": agree, "level": best["level"], "aedYear": money or None,
                     "line": best["line"], "agent": best["source"], "sources": sources})
-    out.sort(key=lambda r: (-r["score"], r["kind"]))
+    out.sort(key=lambda r: (-WEIGHT[r["level"]], -r["score"], r["kind"]))     # level first, as the app triages; score within it
     return out
 
 
@@ -62,22 +80,23 @@ def why(r):
     return "; ".join(bits)
 
 
-def make_plan(ranked, now):
+def make_plan(ranked, now, skipped=None):
+    skip = ["knowledge:" + skipped] if skipped else []
     if not ranked:
         return {"at": iso(now), "focus": {"kind": "calm", "line": "Nothing needs you right now.", "why": "No agent flagged anything."},
-                "next": [], "agree": 0, "sources": []}
+                "next": [], "agree": 0, "sources": [], "skipped": skip}
     top = ranked[0]
     return {"at": iso(now), "focus": {"kind": top["kind"], "line": top["line"], "why": why(top)},
             "next": [{"kind": r["kind"], "line": r["line"], "agent": r["agent"]} for r in ranked[1:4]],
-            "agree": top["agree"], "sources": sorted({s for r in ranked for s in r["sources"]})}
+            "agree": top["agree"], "sources": sorted({s for r in ranked for s in r["sources"]}), "skipped": skip}
 
 
 def run(ctx):
     board_mod.prune(ctx.store, ctx.now)
     items = board_mod.live(ctx.store.get(board_mod.BOARD), ctx.now)
-    latest = ctx.store.get(inputs.LATEST) or {}
-    ranked = rank(signals(items, latest.get("triage") if isinstance(latest, dict) else None))
-    plan = make_plan(ranked, ctx.now)
+    triage, skipped = triage_of(ctx.store.get(inputs.LATEST), ctx.now)
+    ranked = rank(signals(items, triage))
+    plan = make_plan(ranked, ctx.now, skipped)
     ctx.store.put(PLAN, plan)
     ctx.log("ok", signals=len(items), kinds=len(ranked), agree=plan["agree"], next=len(plan["next"]))
     return {"code": "ok"}

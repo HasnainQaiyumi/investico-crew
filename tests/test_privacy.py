@@ -48,5 +48,26 @@ class PrivacyTest(unittest.TestCase):
         self.assertNotIn("z" * 40, text)
 
 
+    def test_a_damaged_store_prints_no_traceback_or_value(self):
+        d = tempfile.mkdtemp()
+        st = LocalStore(d)
+        st.put(R.RUNS, {"agents": {"watcher": {"ms": "ZQXV 23456 AED", "next": "ZQXV 4321"}}})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["status", "--local", d])
+        text = out.getvalue() + err.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("crew error ValueError", text)
+        self.assertNotIn("Traceback", text)
+        for m in ("ZQXV", "23456", "4321", "AED"):
+            self.assertNotIn(m, text, m)
+        st.put(R.RUNS, {"agents": {"watcher": {"ms": 5, "next": "ZQXV 4321"}}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["status", "--local", d]), 0)
+        self.assertNotIn("ZQXV", out.getvalue())
+        self.assertIn("next=now", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

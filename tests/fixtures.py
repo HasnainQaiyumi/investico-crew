@@ -36,7 +36,7 @@ def summary(**over):
 
 PROFILE = {"answers": {"family_risk": "Not sure"}, "salary": {"aed": 20000, "payDay": 10}, "age": 30}
 
-LATEST = {"triage": [
+LATEST = {"made": (NOW - timedelta(hours=1)).isoformat(), "triage": [
     {"kind": "cards", "level": "urgent", "line": "Your cards cost 600 AED over the last 12 months.", "aedYear": 600},
     {"kind": "evening", "level": "watch", "line": "Evenings are above usual.", "aedYear": None},
     {"kind": "subs", "level": "ok", "line": "Subscriptions look fine.", "aedYear": 2400},

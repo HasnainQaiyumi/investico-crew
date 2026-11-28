@@ -7,14 +7,20 @@ The same model as the Knowledge app's freedom simulator (money.freedom_sim), so 
   clears the card debt and fills the cash pots (fill months = ceil((card debt + pot gap) / monthly saving));
 * the target is 25 times a year of spending (the common '4% rule' yardstick).
 
-What is new here is that the futures accumulate: each run adds as many paths as fit in its time (chunks of 2,000) to a histogram
-of months-to-target (up to 100 years = 1,200 months, plus a 'never' bucket). The inputs are rounded and hashed (`inputsHash`);
-when they change, the histogram starts again. After 1,000,000 paths it stops adding until the inputs change.
+* like the app, a future is followed for at most 45 years (540 months); one still short of the target then never reached it.
 
-Reported: p10 / p50 / p90 months over every path (a quantile that falls in 'never' is None), ages when the profile gives an age or
-a birth year, and the standard error of the median from the order statistics (half the gap between the paths ranked
-n/2 - sqrt(n)/2 and n/2 + sqrt(n)/2, a binomial approximation, read with the paths spread evenly inside each month;
-no bootstrap).
+The definition of the answer is the app's too: p10 / p50 / p90 are taken over the futures that DO reach the target, `reached` is
+their share of all futures, and p90 is None when 10% or more never reach it (the app's yearsBad rule). So for a slow saver the
+middle age is the middle of the futures that get there, and `reached` says how many do.
+
+The futures can accumulate: each run adds as many paths as fit in its time (chunks of 2,000) to a histogram of months-to-target
+(plus a 'never' bucket). The inputs are rounded to 3 significant figures and hashed (`inputsHash`); when they change, the
+histogram starts again, which with real data is often every summary read, so most answers come from one run's paths (already
+tens of thousands or more). After 1,000,000 paths it stops adding until the inputs change.
+
+Also reported: ages when the profile gives an age or a birth year, and the standard error of the median from the order statistics
+of the reaching paths (half the gap between the paths ranked n/2 - sqrt(n)/2 and n/2 + sqrt(n)/2, a binomial approximation, read
+with the paths spread evenly inside each month; no bootstrap).
 """
 import hashlib
 import json
@@ -28,9 +34,17 @@ from ..util import age_from, iso, num
 
 OUT, STATE = "crew/freedom/latest.json", "crew/freedom/state.json"
 SIM_RETURN, SIM_VOL = 0.05, 0.15
-MAX_MONTHS = 1200             # 100 years; a path still short of the target then counts as 'never'
+MAX_MONTHS = 540              # 45 years, the app's SIM_YEARS; a path still short of the target then counts as 'never'
 CHUNK, CAP = 2000, 1_000_000
-MODEL = "v1"                  # part of the hash: a change to the model starts the histogram again
+MODEL = "v2"                  # part of the hash: a change to the model starts the histogram again
+
+
+def sig(x, n=3):
+    """x rounded to n significant figures (0 stays 0), so small daily drift in the summary keeps the same inputs."""
+    x = float(x)
+    if not x:
+        return 0.0
+    return float(round(x, n - 1 - math.floor(math.log10(abs(x)))))
 
 
 def plan_inputs(summary, profile, now, latest=None):
@@ -45,8 +59,8 @@ def plan_inputs(summary, profile, now, latest=None):
         return None, "salary"
     if saving <= 0:
         return None, "surplus"
-    inp = {"invested": round(num(summary.get("investedAed")), -2), "saving": round(saving, -1),
-           "target": round(spend_m * 12 * 25, -3), "gap": round(inputs.card_debt(summary) + inputs.pot_gap(summary, profile, latest), -2),
+    inp = {"invested": sig(num(summary.get("investedAed"))), "saving": sig(saving), "target": sig(spend_m * 12 * 25),
+           "gap": sig(inputs.card_debt(summary) + inputs.pot_gap(summary, profile, latest)),
            "age": age_from(profile, now), "ret": SIM_RETURN, "vol": SIM_VOL, "model": MODEL}
     return inp, None
 
@@ -83,7 +97,7 @@ def merge(a, b):
 
 
 def at_rank(hist, r):
-    """The months of the path ranked r (0-based) when all paths are sorted; None for 'never'."""
+    """The months of the path ranked r (0-based) when the paths are sorted; None for 'never'."""
     seen = 0
     for k in sorted(hist):
         seen += hist[k]
@@ -105,12 +119,18 @@ def at_rank_smooth(hist, r):
 
 
 def summary_of(hist):
+    """({p10, p50, p90, reached}, se): quantiles over the paths that reach the target, as the app's freedom_sim takes them."""
     n = sum(hist.values())
-    if not n:
-        return {"p10": None, "p50": None, "p90": None}, None
-    q = {"p%d" % int(p * 100): at_rank(hist, min(n - 1, int(p * n))) for p in (0.1, 0.5, 0.9)}
-    h = math.sqrt(n) / 2
-    lo, hi = at_rank_smooth(hist, max(0, math.floor(n / 2 - h))), at_rank_smooth(hist, min(n - 1, math.ceil(n / 2 + h)))
+    ok = {k: v for k, v in hist.items() if k <= MAX_MONTHS}
+    m = sum(ok.values())
+    if not m:
+        return {"p10": None, "p50": None, "p90": None, "reached": 0.0 if n else None}, None
+    q = {"p%d" % int(p * 100): at_rank(ok, min(m - 1, int(p * m))) for p in (0.1, 0.5, 0.9)}
+    if n - m >= n * 0.1:
+        q["p90"] = None                       # 1 in 10 or more never get there: there is no 'bad but reached' future to show
+    q["reached"] = round(m / n, 3)
+    h = math.sqrt(m) / 2
+    lo, hi = at_rank_smooth(ok, max(0, math.floor(m / 2 - h))), at_rank_smooth(ok, min(m - 1, math.ceil(m / 2 + h)))
     se = None if lo is None or hi is None else round((hi - lo) / 2, 3)
     return q, se
 
@@ -137,11 +157,13 @@ def step(state, inp, h, budget_s, clock=time.monotonic, vol=None):
 
 def report(state, inp, now):
     q, se = summary_of({int(k): v for k, v in state["hist"].items()})
+    reached = q.pop("reached")
     age = inp.get("age")
     ages = None
     if age:
         ages = {k: (None if v is None else round(age + v / 12)) for k, v in q.items()}
-    return {"at": iso(now), "paths": state["paths"], "inputsHash": state["inputsHash"], "months": q, "age": ages, "se": se,
+    return {"at": iso(now), "paths": state["paths"], "inputsHash": state["inputsHash"], "months": q, "reached": reached,
+            "age": ages, "se": se,
             "needs": None, "targetAed": inp["target"], "monthlyInvestAed": inp["saving"],
             "assumption": "%d%% a year after inflation on average, %d%% yearly swings, monthly; card debt and cash pots first"
                           % (round(SIM_RETURN * 100), round(SIM_VOL * 100))}
@@ -152,7 +174,7 @@ def run(ctx):
     inp, needs = plan_inputs(summary, profile, ctx.now, latest)
     if inp is None:
         ctx.store.put(OUT, {"at": iso(ctx.now), "paths": 0, "inputsHash": None, "months": {"p10": None, "p50": None, "p90": None},
-                            "age": None, "se": None, "needs": needs})
+                            "reached": None, "age": None, "se": None, "needs": needs})
         ctx.log("needs_" + needs)
         return {"code": "needs_" + needs}
     h = inputs_hash(inp)

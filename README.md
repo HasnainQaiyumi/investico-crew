@@ -29,23 +29,26 @@ It **writes** only under `crew/`:
 | `crew/board.json` | any agent | the notice board: one plain sentence per item, newest first, at most 100, each with a time to live |
 | `crew/plan.json` | conductor | one focus and up to three next steps, with why and how many agents agree |
 | `crew/habits/latest.json` | habits | his normal per weekday, evenings and delivery; the payday effect; unusual days |
-| `crew/freedom/latest.json` | freedom | months (and ages) to work optional in the 10/50/90% futures, paths so far, standard error |
+| `crew/freedom/latest.json` | freedom | months (and ages) to work optional in the 10/50/90% futures that get there, the share that does, paths, standard error |
 | `crew/watcher/latest.json` | watcher | when the summary is from, whether it is fresh, what it posted |
 | `crew/health.json` | supervisor | late and failing agents, ticks in the last 24 hours |
 
 ## The agents
 
 - **watcher** (every 60 min) refreshes the summary when it has a link and token, then checks what cannot wait: a card due
-  within 2 days that was not paid in full (urgent), a card over 80% of its limit, bank data 3+ days behind, unusual days.
+  within 2 days that was not paid in full (urgent), a card over 80% of its limit, bank data 3+ days behind.
 - **habits** (every 60 min) learns his normal: robust baselines (median and MAD) from the summary's window, plus a running
-  memory (exponentially weighted, half-life 60 days) that keeps learning as the window slides. Days in the last two weeks with
-  a robust z of 3 or more against at least 8 comparison days are unusual; a high one is posted once.
+  memory (exponentially weighted, half-life 60 days) that keeps learning settled days as the window slides (never the last
+  three days, nothing while the bank data looks behind). Days in the last two weeks with a robust z of 3 or more against at least
+  8 comparison days are unusual; a high one is posted once.
 - **freedom** (every 15 min, the long one) runs the path to work optional as a Monte Carlo that accumulates: each run adds as
   many random futures as fit in its time to one histogram, until a million paths, and starts again when the inputs change.
-  Same model as the companion app (5% a year after inflation, 15% yearly swings, card debt and cash pots first), so both give
-  the same middle answer.
-- **conductor** (every 30 min) scores every kind of signal on the board and in the app's triage by level, money at stake and
-  how many sources agree, and writes one focus.
+  Same model and the same answer as the companion app (5% a year after inflation, 15% yearly swings, card debt and cash pots
+  first, at most 45 years; the 10/50/90% futures are taken over the futures that reach the target, with the share that does).
+  With real data the inputs drift a little on most reads and the histogram then starts again, so most answers come from one
+  run's paths.
+- **conductor** (every 30 min) ranks every kind of signal on the board and in the app's triage (when it is at most 12 hours
+  old) by level first, then by money at stake and how many independent sources agree, and writes one focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval) or failing (3+ failures
   in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
 
@@ -70,6 +73,22 @@ Free VM (`python -m crew forever` under systemd, pulling new code every 10 minut
   is not a number; a test runs a whole tick on data full of distinctive amounts and names and checks none of them is printed.
 - Every figure an agent writes is computed from its inputs. Nothing is invented; forecasts are worded as counted futures from a
   stated assumption.
+
+## If this repository were taken over
+
+Whoever can change this repository's code can read the database. On GitHub, a push that edits the workflow or the code runs with
+the repository's secrets; on the Oracle VM, the crew pulls `main` every 10 minutes and runs it with the Turso token in its
+environment. That token reaches the companion app's whole database (profile, money summaries, sealed setup secrets, settings),
+and the money token is there too. So a stolen GitHub login or token, or a bad merge, hands over that database within minutes.
+To keep that unlikely:
+
+- Turn on two-factor sign-in for the GitHub account, and add no other collaborators.
+- Protect `main` (Settings, Branches): no force-push, changes through a pull request.
+- Settings, Actions: require approval before workflows run for outside contributors (forks never get the secrets, but keep it on).
+- Optional, on the VM: pull only signed commits (run `git verify-commit` against your own key before restarting), or point the VM
+  at a tag you move by hand instead of `main`.
+- If anything looks wrong, rotate the Turso token (Turso dashboard, the database, Tokens) and the money token, then update both
+  hosts. A new token takes a minute; the old one stops at once.
 
 ## Adding an agent
 

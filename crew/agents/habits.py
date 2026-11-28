@@ -5,14 +5,18 @@ Two kinds of memory:
   and food-delivery spending. One big day barely moves a median, so a single splurge cannot hide the next one;
 * a running memory that keeps learning when the summary's window slides: per weekday (and for evening and delivery) an
   exponentially weighted mean and variance, each day weighing half as much after HALF_LIFE_DAYS (60 days). A day is learned once
-  (the state keeps the last day learned per series) and today's day, still going, is never learned.
+  (the state keeps the last day learned per series), so only settled days are learned: never today or the SETTLE_DAYS (2) days
+  before it, which bank emails may still be filling in, and nothing at all while the data looks behind (the freshness gate,
+  inputs.stale), because the tracker fills a day it has not heard about yet with zeros.
 
 An anomaly is one of the last 14 days whose robust z, 0.6745 x (x - median) / MAD, is 3 or more away from zero against at least 8
 comparison days (the same weekday when there are 8 of them, else every other day). A new day well above normal is posted once
-on the board (level watch). Every figure is computed from the summary's days.
+on the board (level watch). The payday effect compares the payday and the 4 days after it (from real dates: a payday on the 31st
+falls on the last day of a shorter month) with the other days. Every figure is computed from the summary's days.
 """
+import calendar
 import math
-from datetime import timedelta
+from datetime import date, timedelta
 
 from .. import inputs
 from ..runtime import Agent, register
@@ -20,6 +24,7 @@ from ..util import WEEKDAYS, iso, num, parse_day, today_of
 
 OUT = "crew/habits/latest.json"
 HALF_LIFE_DAYS = 60
+SETTLE_DAYS = 2
 RECENT_DAYS, MIN_COMPARE, Z_CUT = 14, 8, 3.0
 SERIES = {"day": "spendAed", "evening": "eveningAed", "delivery": "deliveryAed"}
 BOARD_KIND = {"day": "spend_day", "evening": "evening", "delivery": "delivery"}
@@ -82,13 +87,29 @@ def ew_view(s):
     return round(s["mean"], 2), round(math.sqrt(s["s"] / s["w"]), 2)
 
 
+def payday_on_or_before(d, pd):
+    """The most recent payday on or before d, the day of the month clamped to the month's length."""
+    p = date(d.year, d.month, min(pd, calendar.monthrange(d.year, d.month)[1]))
+    if p <= d:
+        return p
+    y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+    return date(y, m, min(pd, calendar.monthrange(y, m)[1]))
+
+
+def after_payday(d, pd):
+    """d is the payday or one of the 4 days after it."""
+    return 0 <= (d - payday_on_or_before(d, pd)).days <= 4
+
+
 def analyse(summary, profile, state, today):
     """Pure: (latest, new_state, learned). `state` is the running memory {key: {w, mean, s, last}}."""
     rows = days_of(summary)
     state = {k: dict(v) for k, v in (state or {}).items() if isinstance(v, dict)}
     learned = 0
+    settled = today - timedelta(days=SETTLE_DAYS)
+    behind = inputs.stale(summary)[0]
     for day, v in rows:
-        if day >= today:
+        if behind or day >= settled:
             continue
         learned += ew_learn(state, "wd%d" % day.weekday(), day, v["day"])
         learned += ew_learn(state, "evening", day, v["evening"])
@@ -100,15 +121,15 @@ def analyse(summary, profile, state, today):
         med = median(xs)
         weekday.append({"day": name, "mean": mean, "sd": sd, "median": None if med is None else round(med, 2),
                         "robustSd": None if not xs else round(1.4826 * mad(xs), 2), "n": len(xs)})
-    out = {"days": len(rows), "weekday": weekday, "halfLifeDays": HALF_LIFE_DAYS}
+    out = {"days": len(rows), "weekday": weekday, "halfLifeDays": HALF_LIFE_DAYS, "learning": "paused" if behind else "on"}
     for k in ("evening", "delivery"):
         mean, sd = ew_view(state.get(k))
         out[k] = {"mean": mean, "sd": sd}
     pd = inputs.pay_day(summary, profile)
     out["payday"] = None
     if pd:
-        near = [v["day"] for d, v in rows if (d.day - pd) % 31 < 5 and d < today]
-        other = [v["day"] for d, v in rows if not (d.day - pd) % 31 < 5 and d < today]
+        near = [v["day"] for d, v in rows if after_payday(d, pd) and d < today]
+        other = [v["day"] for d, v in rows if not after_payday(d, pd) and d < today]
         if near and other:
             out["payday"] = {"after": round(sum(near) / len(near), 2), "other": round(sum(other) / len(other), 2)}
     anomalies = []

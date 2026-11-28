@@ -59,12 +59,12 @@ write_files:
     permissions: "0755"
     content: |
       #!/bin/sh
-      # Pull the newest code; restart the crew only when something changed.
+      # Pull the newest code; restart the crew only when something changed. Every git command runs as the crew user (the folder is
+      # theirs); root only restarts the service.
       set -e
-      cd /opt/crew
-      before=$(git rev-parse HEAD)
-      sudo -u crew git pull --ff-only --quiet
-      after=$(git rev-parse HEAD)
+      before=$(sudo -u crew git -C /opt/crew rev-parse HEAD)
+      sudo -u crew git -C /opt/crew pull --ff-only --quiet
+      after=$(sudo -u crew git -C /opt/crew rev-parse HEAD)
       if [ "$before" != "$after" ]; then
         systemctl restart crew
       fi
@@ -98,9 +98,8 @@ write_files:
 
 runcmd:
   # Replace OWNER/REPO with the public repository of the crew (for example the account name and the repository's name).
-  - git clone https://github.com/OWNER/REPO.git /opt/crew
-  - chown -R crew:crew /opt/crew
-  - git config --system --add safe.directory /opt/crew
+  - install -d -o crew -g crew -m 0755 /opt/crew
+  - sudo -u crew git clone https://github.com/OWNER/REPO.git /opt/crew
   - systemctl daemon-reload
   - systemctl enable --now crew-update.timer
   - systemctl enable --now crew.service

@@ -114,3 +114,23 @@ def pot_gap(summary, profile, latest=None):
         left -= have
         gap += t - have
     return gap
+
+
+STALE_DAYS = 3
+
+
+def stale(summary):
+    """The freshness gate of the Knowledge app: (True when the bank data is probably behind, how many days it looks behind)."""
+    fr = summary.get("freshness") if isinstance(summary.get("freshness"), dict) else None
+    vals = [num(d.get("spendAed")) for d in summary.get("days") or [] if isinstance(d, dict)]
+    quiet = 0
+    for x in reversed(vals):
+        if x > 0:
+            break
+        quiet += 1
+    if fr:
+        q = int(num(fr.get("quietDays"))) if fr.get("quietDays") is not None else quiet
+        since = None if fr.get("daysSinceLast") is None else int(num(fr.get("daysSinceLast")))
+        return (since is not None and since >= STALE_DAYS) or q >= STALE_DAYS, max(q, since or 0)
+    before = vals[max(0, len(vals) - quiet - 30):len(vals) - quiet]
+    return quiet >= STALE_DAYS and len(before) >= 14 and sum(before) / len(before) >= 20, quiet

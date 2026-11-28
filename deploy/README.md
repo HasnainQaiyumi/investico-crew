@@ -20,8 +20,9 @@ Things to know:
   anything read from the database.
 - Secrets are never shown in logs; GitHub also masks them.
 - Without the two database secrets the job prints one line and stops (so a fork does nothing).
-- GitHub switches off scheduled workflows after 60 days without a commit. The supervisor writes `.keepalive` (a date) once a
-  month and the workflow commits it, which keeps the schedule on.
+- GitHub switches off scheduled workflows after 60 days without a commit. Once a month the supervisor says so, and a separate
+  small job (the only one with write access; it gets no database secrets and runs no crew code) commits today's date to
+  `.keepalive`, which keeps the schedule on. The tick itself runs with read-only access and no GitHub token on disk.
 
 ## Oracle Cloud "Always Free" VM (runs all the time)
 
@@ -40,6 +41,15 @@ Things to know:
    ```
 5. Every 10 minutes `crew-update.timer` pulls the newest code from the repository and restarts the crew only when something
    changed. Security updates install themselves (unattended-upgrades).
+
+## If this repository were taken over
+
+Both hosts run whatever code is on `main` with the database token (GitHub on every push and every 15 minutes, the VM within 10
+minutes of a push), and that token opens the companion app's whole database. Keep the GitHub account behind two-factor sign-in,
+protect `main` (no force-push, pull requests only), add no collaborators, and keep "require approval for outside contributors"
+on under Settings, Actions. On the VM you can go further and pull only commits signed with your own key (`git verify-commit`
+before the restart in `/usr/local/bin/crew-update`), or a tag you move by hand. If anything looks wrong, rotate the Turso token
+and the money token at once and put the new ones in the repository secrets and in `/etc/crew.env`.
 
 ## Vercel (optional, a daily nudge)
 
