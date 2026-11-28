@@ -8,12 +8,14 @@ from datetime import timedelta
 from unittest import mock
 
 from crew import __main__ as cli, inputs, runtime as R
-from crew.agents import freedom, watcher
+from crew.agents import watcher
 from crew.store import LocalStore
-from fixtures import NOW, TODAY, days, summary
+from fixtures import NOW, TODAY, days, returns_doc, summary
+from test_agents import small_crew
 
 MARKS = ["ZQXV", "Zebrafish Bistro", "Quokka Gym", "Card Wombat", "23456", "23,456", "4321", "4,321", "6123", "6,123", "7777", "7,777",
-         "31337", "31,337", "8642", "8,642", "about", "AED", "due", "limit", "Thursday", "Tuesday", "spending"]
+         "31337", "31,337", "8642", "8,642", "about", "AED", "due", "limit", "Thursday", "Tuesday", "spending", "cushion", "card",
+         "futures", "pay day", "promise"]
 
 
 class PrivacyTest(unittest.TestCase):
@@ -36,15 +38,25 @@ class PrivacyTest(unittest.TestCase):
                                            "line": "Card Wombat ZQXV cost 7,777 AED in interest."}]})
         out, err = io.StringIO(), io.StringIO()
         env = {"MONEY_SUMMARY_URL": "https://zqxv.example/summary", "MONEY_AGENT_TOKEN": "z" * 40}
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(freedom, "CAP", 4000), \
+        hist = days(400, end=TODAY - timedelta(days=60), spikes={TODAY - timedelta(days=200): 31337.0})
+        for i, r in enumerate(hist):
+            r["deliveryAed"] = 8642.0 if i > 250 else 12.0          # a distinctive change for the shifts agent to find
+        st.put("crew/history/daily.json", {"since": hist[0]["day"], "days": hist})
+        st.put("crew/market/returns.json", returns_doc())
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), small_crew(), \
                 mock.patch.dict(os.environ, env), mock.patch.object(watcher, "fetch_summary", side_effect=ValueError("ZQXV 23456")):
-            R.tick(st, "local", 20, now=NOW)
+            R.tick(st, "local", 60, now=NOW)
             cli.main(["status", "--local", d])
         text = out.getvalue() + err.getvalue()
         self.assertIn("crew tick end", text)
         self.assertGreater(len(st.get("crew/board.json")["items"]), 1)      # the tick really posted lines (stored, not printed)
         for m in MARKS:
             self.assertNotIn(m, text, m)
+        self.assertTrue(st.get("crew/shifts/latest.json")["series"])              # the new agents really worked on the data
+        self.assertGreater(st.get("crew/strategist/latest.json")["paths"], 0)
+        self.assertIsNotNone(st.get("crew/runway/latest.json")["pShort"])
+        for line in text.splitlines():                                             # every line is 'crew <id> <code> k=n...'
+            self.assertRegex(line, r"^crew [a-z_]+( [A-Za-z0-9_.:=-]+)*$")
         self.assertNotIn("z" * 40, text)
 
 

@@ -95,6 +95,15 @@ class Ctx:
         return r
 
 
+def next_in(res, every):
+    """Minutes until the agent's next run: its interval, or sooner when its result asks for it with `next_in` (a weekly agent whose
+    download failed asks again in 6 hours). Never later than the interval, never under a minute."""
+    n = res.get("next_in") if isinstance(res, dict) else None
+    if isinstance(n, (int, float)) and not isinstance(n, bool) and n == n:
+        return max(1, min(every, int(n)))
+    return every
+
+
 def _due(rec, agent, now):
     nxt = parse_iso((rec or {}).get("next"))
     return nxt is None or now >= nxt - timedelta(seconds=min(SLACK_S, agent.every * 60 * 0.2))
@@ -142,6 +151,7 @@ def tick(store, host="local", budget_s=600, force=None, now=None, out=None, only
             limit = min(a.budget, left)
             ctx = Ctx(store, fixed or utcnow(), host, time.monotonic() + limit, plan, a.id, out)
             s = time.monotonic()
+            res = {}
             try:
                 res = a.run(ctx) or {}
                 ok, code = True, safe_code(res.get("code", "ok"))
@@ -150,7 +160,7 @@ def tick(store, host="local", budget_s=600, force=None, now=None, out=None, only
             ms = int((time.monotonic() - s) * 1000)
             prev = recs.get(a.id) or {}
             rec = {"at": iso(ctx.now), "ms": ms, "ok": ok, "code": code, "every": a.every,
-                   "next": iso(ctx.now + timedelta(minutes=a.every)), "fails": 0 if ok else int(prev.get("fails") or 0) + 1}
+                   "next": iso(ctx.now + timedelta(minutes=next_in(res, a.every))), "fails": 0 if ok else int(prev.get("fails") or 0) + 1}
             recs[a.id] = rec
             ran.append(a.id)
             say(a.id, "done" if ok else "failed", "code=" + code, "ms=%d" % ms, "posted=%d" % len(ctx.posted), out=out)

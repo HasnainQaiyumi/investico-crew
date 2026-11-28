@@ -1,22 +1,24 @@
 """Freedom: the path to work optional, worked out with more and more random futures, tick after tick.
 
-The same model as the Knowledge app's freedom simulator (money.freedom_sim), so both give the same middle answer:
-* real (after inflation) returns of a world share fund: 5% a year on average, 15% yearly swings, as monthly log-returns
-  (mu = ln(1.05)/12 - 0.15^2/24, sd = 0.15/sqrt(12)), so the average growth is 5% a year;
-* each month the pot grows by exp(N(mu, sd)) and the monthly saving is added, except during the first months, when saving first
-  clears the card debt and fills the cash pots (fill months = ceil((card debt + pot gap) / monthly saving));
-* the target is 25 times a year of spending (the common '4% rule' yardstick).
+The companion app's model (money.freedom_sim), run on the crew's shared engine (crew.sim):
+* the pot is invested in shares; each month it grows by that month's real (after inflation) return and the monthly saving is added,
+  except during the first months, when saving first clears the card debt and fills the cash pots (no investing in a month that still
+  paid a card or a pot: the app's fill months = ceil((card debt + pot gap) / monthly saving));
+* the target is 25 times a year of spending (the common '4% rule' yardstick); a future is followed for at most 45 years (540
+  months), and one still short of the target then never reached it.
+What the shared engine adds (each said in `method`):
+* the market: with the market agent's real monthly history, a stationary block bootstrap of it (US stocks, blocks of about 12
+  months, so crashes are kept); without it, the app's assumption of 5% a year after inflation and 15% yearly swings, as monthly
+  log-returns (mu = ln(1.05)/12 - 0.15^2/24, sd = 0.15/sqrt(12)); with no swings the answer is plain compounding, the app's;
+* his spending each month drawn from his own month-to-month pattern (from the longer daily series, else the monthly flows);
+* card debt grows at the cost it showed over the last 12 months until it is paid.
 
-* like the app, a future is followed for at most 45 years (540 months); one still short of the target then never reached it.
+The definition of the answer is the app's: p10 / p50 / p90 are taken over the futures that DO reach the target, `reached` is their
+share of all futures, and p90 is None when 10% or more never reach it (the app's yearsBad rule).
 
-The definition of the answer is the app's too: p10 / p50 / p90 are taken over the futures that DO reach the target, `reached` is
-their share of all futures, and p90 is None when 10% or more never reach it (the app's yearsBad rule). So for a slow saver the
-middle age is the middle of the futures that get there, and `reached` says how many do.
-
-The futures can accumulate: each run adds as many paths as fit in its time (chunks of 2,000) to a histogram of months-to-target
-(plus a 'never' bucket). The inputs are rounded to 3 significant figures and hashed (`inputsHash`); when they change, the
-histogram starts again, which with real data is often every summary read, so most answers come from one run's paths (already
-tens of thousands or more). After 1,000,000 paths it stops adding until the inputs change.
+The futures accumulate: each run adds as many paths as fit in its time (chunks of 2,000) to a histogram of months-to-target
+(plus a 'never' bucket). The inputs are rounded to 3 significant figures and hashed (`inputsHash`, which also names the market
+history); when they change, the histogram starts again. After 1,000,000 paths it stops adding until the inputs change.
 
 Also reported: ages when the profile gives an age or a birth year, and the standard error of the median from the order statistics
 of the reaching paths (half the gap between the paths ranked n/2 - sqrt(n)/2 and n/2 + sqrt(n)/2, a binomial approximation, read
@@ -28,15 +30,15 @@ import math
 import random
 import time
 
-from .. import inputs
+from .. import inputs, series, sim
 from ..runtime import Agent, register
-from ..util import age_from, iso, num
+from ..util import age_from, iso, num, today_of
 
 OUT, STATE = "crew/freedom/latest.json", "crew/freedom/state.json"
 SIM_RETURN, SIM_VOL = 0.05, 0.15
 MAX_MONTHS = 540              # 45 years, the app's SIM_YEARS; a path still short of the target then counts as 'never'
 CHUNK, CAP = 2000, 1_000_000
-MODEL = "v2"                  # part of the hash: a change to the model starts the histogram again
+MODEL = "v3"                  # part of the hash: a change to the model starts the histogram again
 
 
 def sig(x, n=3):
@@ -47,8 +49,9 @@ def sig(x, n=3):
     return float(round(x, n - 1 - math.floor(math.log10(abs(x)))))
 
 
-def plan_inputs(summary, profile, now, latest=None):
-    """The rounded inputs of the simulation, or (None, needs) when it cannot run."""
+def plan_inputs(summary, profile, now, latest=None, rows=None, market=None):
+    """The rounded inputs of the simulation, or (None, needs) when it cannot run. `rows` is the longer daily series (for his
+    month-to-month spending pattern) and `market` the shared engine's market (it names itself in the hash)."""
     if not summary:
         return None, "summary"
     spend_m = num((summary.get("averages") or {}).get("spendAed"))
@@ -59,9 +62,12 @@ def plan_inputs(summary, profile, now, latest=None):
         return None, "salary"
     if saving <= 0:
         return None, "surplus"
+    ratios, _src = series.spend_ratios(rows if rows is not None else series.merged(None, summary), today_of(summary, now), summary)
     inp = {"invested": sig(num(summary.get("investedAed"))), "saving": sig(saving), "target": sig(spend_m * 12 * 25),
            "gap": sig(inputs.card_debt(summary) + inputs.pot_gap(summary, profile, latest)),
-           "age": age_from(profile, now), "ret": SIM_RETURN, "vol": SIM_VOL, "model": MODEL}
+           "age": age_from(profile, now), "ret": SIM_RETURN, "vol": SIM_VOL, "model": MODEL, "spend": sig(spend_m),
+           "debts": [[sig(o), round(r, 3)] for o, r in inputs.card_rates(summary)], "ratios": ratios,
+           "market": (market or sim.Market()).ident}
     return inp, None
 
 
@@ -69,22 +75,27 @@ def inputs_hash(inp):
     return hashlib.sha256(json.dumps(inp, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def simulate(inp, paths, seed, vol=None):
-    """`paths` random futures; returns a histogram {months: count} with MAX_MONTHS + 1 meaning 'never'."""
-    vol = SIM_VOL if vol is None else vol
+def world_plan(inp):
+    """The engine's world and the app's plan for these inputs: cards (at their observed cost) and the cash pots first, then all in."""
+    debts = [(o, r / 12) for o, r in inp.get("debts") or []]
+    pots = max(0.0, inp["gap"] - sum(o for o, _r in debts))
+    w = sim.World(inp["invested"], 0.0, inp.get("spend") or 0.0, inp["saving"], inp["target"], debts, inp.get("ratios"))
+    p = sim.Plan("knowledge", "cards and cash pots first, then invest everything", share=1.0, cushion=pots, invest=True,
+                 count_cash=False, whole=True, excess=False)
+    return w, p
+
+
+def simulate(inp, paths, seed, vol=None, market=None):
+    """`paths` random futures; returns a histogram {months: count} with MAX_MONTHS + 1 meaning 'never'. Without a market (or with
+    `vol` given) the lognormal assumption; vol=0 is plain compounding."""
+    if market is None or vol is not None:
+        market = sim.Market(None, inp.get("ret", SIM_RETURN), SIM_VOL if vol is None else vol)
+    w, p = world_plan(inp)
     rng = random.Random(seed)
-    mu = math.log(1 + inp["ret"]) / 12 - (vol ** 2) / 24
-    sd = vol / math.sqrt(12)
-    save, target = inp["saving"], inp["target"]
-    fill = math.ceil(inp["gap"] / save) if inp["gap"] > 0 and save > 0 else 0
-    gauss, exp = rng.gauss, math.exp
     hist = {}
     for _ in range(paths):
-        v, m = inp["invested"], 0
-        while v < target and m < MAX_MONTHS:
-            v = v * exp(gauss(mu, sd)) + (save if m >= fill else 0.0)
-            m += 1
-        k = m if v >= target else MAX_MONTHS + 1
+        m, _b, _c = sim.walk(sim.future(market, w, rng), w, p)
+        k = MAX_MONTHS + 1 if m is None else m
         hist[k] = hist.get(k, 0) + 1
     return hist
 
@@ -135,7 +146,7 @@ def summary_of(hist):
     return q, se
 
 
-def step(state, inp, h, budget_s, clock=time.monotonic, vol=None):
+def step(state, inp, h, budget_s, clock=time.monotonic, vol=None, market=None):
     """Add chunks of paths until the time is used up or the cap is reached. Pure apart from the clock. Returns (state, added)."""
     if not state or state.get("inputsHash") != h:
         state = {"inputsHash": h, "paths": 0, "hist": {}}
@@ -147,7 +158,7 @@ def step(state, inp, h, budget_s, clock=time.monotonic, vol=None):
         if per is not None and (clock() - t0) + per * 1.3 > budget_s:
             break
         s = clock()
-        hist = merge(hist, simulate(inp, n, "%s:%d" % (h, paths), vol))
+        hist = merge(hist, simulate(inp, n, "%s:%d" % (h, paths), vol, market))
         paths, added = paths + n, added + n
         per = max(per or 0.0, clock() - s)
         if clock() - t0 > budget_s:
@@ -155,7 +166,7 @@ def step(state, inp, h, budget_s, clock=time.monotonic, vol=None):
     return {"inputsHash": h, "paths": paths, "hist": {str(k): v for k, v in sorted(hist.items())}}, added
 
 
-def report(state, inp, now):
+def report(state, inp, now, market=None):
     q, se = summary_of({int(k): v for k, v in state["hist"].items()})
     reached = q.pop("reached")
     age = inp.get("age")
@@ -166,28 +177,41 @@ def report(state, inp, now):
             "age": ages, "se": se,
             "needs": None, "targetAed": inp["target"], "monthlyInvestAed": inp["saving"],
             "assumption": "%d%% a year after inflation on average, %d%% yearly swings, monthly; card debt and cash pots first"
-                          % (round(SIM_RETURN * 100), round(SIM_VOL * 100))}
+                          % (round(SIM_RETURN * 100), round(SIM_VOL * 100)),
+            "method": method_of(inp, market)}
+
+
+def method_of(inp, market):
+    m = market or sim.Market()
+    bits = ["market: " + m.method(),
+            "spending: " + ("each month drawn from your own month-to-month pattern (%d months)" % len(inp["ratios"])
+                            if inp.get("ratios") else "your average month every month (not enough complete months yet)"),
+            "cards: " + ("paid first, growing at what they cost you over the last 12 months" if inp.get("debts") else "none costing interest"),
+            "cash pots filled before investing; simulated from history and stated assumptions, not a promise"]
+    return "; ".join(bits)
 
 
 def run(ctx):
     summary, profile, latest = inputs.load(ctx.store)
-    inp, needs = plan_inputs(summary, profile, ctx.now, latest)
+    market = sim.load_market(ctx.store)
+    rows = series.days(ctx.store, summary) if summary else None
+    inp, needs = plan_inputs(summary, profile, ctx.now, latest, rows, market)
     if inp is None:
         ctx.store.put(OUT, {"at": iso(ctx.now), "paths": 0, "inputsHash": None, "months": {"p10": None, "p50": None, "p90": None},
-                            "reached": None, "age": None, "se": None, "needs": needs})
+                            "reached": None, "age": None, "se": None, "needs": needs, "method": market.method()})
         ctx.log("needs_" + needs)
         return {"code": "needs_" + needs}
     h = inputs_hash(inp)
     st = ctx.store.get(STATE)
     reset = not st or st.get("inputsHash") != h
     if not reset and int(st.get("paths") or 0) >= CAP:
-        ctx.store.put(OUT, report(st, inp, ctx.now))
+        ctx.store.put(OUT, report(st, inp, ctx.now, market))
         ctx.log("full", paths=int(st["paths"]))
         return {"code": "full"}
-    st, added = step(st, inp, h, max(1.0, ctx.time_left() - 3))
+    st, added = step(st, inp, h, max(1.0, ctx.time_left() - 3), market=market)
     ctx.store.put(STATE, st)
-    ctx.store.put(OUT, report(st, inp, ctx.now))
-    ctx.log("reset" if reset else "ok", added=added, paths=st["paths"])
+    ctx.store.put(OUT, report(st, inp, ctx.now, market))
+    ctx.log("reset" if reset else "ok", added=added, paths=st["paths"], boot=int(market.kind == "bootstrap"))
     return {"code": "reset" if reset else "ok"}
 
 

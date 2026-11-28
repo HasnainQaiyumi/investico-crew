@@ -416,7 +416,9 @@ class SupervisorTest(unittest.TestCase):
         runs = {"agents": {"watcher": {"at": (NOW - timedelta(minutes=30)).isoformat(), "fails": 3},
                            "habits": {"at": (NOW - timedelta(minutes=110)).isoformat(), "fails": 0},
                            "freedom": {"at": (NOW - timedelta(minutes=40)).isoformat(), "fails": 0},
-                           "conductor": {"at": (NOW - timedelta(minutes=5)).isoformat(), "fails": 0}},
+                           "conductor": {"at": (NOW - timedelta(minutes=5)).isoformat(), "fails": 0},
+                           **{a: {"at": (NOW - timedelta(minutes=10)).isoformat(), "fails": 0}
+                              for a in ("history", "market", "shifts", "forecast", "runway", "strategist")}},
                 "ticks": [(NOW - timedelta(hours=h)).isoformat() for h in (1, 2, 30)]}
         h = supervisor.health(runs, R.agents(), NOW, "github")
         self.assertEqual(h["late"], ["freedom"])
@@ -436,18 +438,34 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(f.read(), "keepalive=true\n" * 2)
 
 
+def small_crew():
+    """The whole crew with small path counts and no network, so a full tick takes seconds."""
+    import contextlib
+    from crew.agents import forecast, market, runway, strategist
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(freedom, "CAP", 4000))
+    stack.enter_context(mock.patch.object(strategist, "CAP", 23 * 100))
+    stack.enter_context(mock.patch.object(strategist, "AFF_PATHS", 50))
+    stack.enter_context(mock.patch.object(runway, "PATHS", 1000))
+    stack.enter_context(mock.patch.object(forecast, "PATHS", 500))
+    stack.enter_context(mock.patch.object(market, "fetch", side_effect=OSError("offline")))
+    return stack
+
+
 class FullTickTest(unittest.TestCase):
     def test_whole_crew_in_one_tick_writes_the_contract(self):
         st = LocalStore(tempfile.mkdtemp())
         seed(st)
-        with mock.patch.object(freedom, "CAP", 4000):
-            res = R.tick(st, "local", 20, now=NOW, out=io.StringIO())
-        self.assertEqual(res["ran"], ["watcher", "habits", "freedom", "conductor", "supervisor"])
+        with small_crew():
+            res = R.tick(st, "local", 60, now=NOW, out=io.StringIO())
+        self.assertEqual(res["ran"], ["history", "market", "watcher", "habits", "freedom", "shifts", "forecast", "runway",
+                                      "strategist", "conductor", "supervisor"])
         runs = st.get(R.RUNS)
         self.assertEqual(set(runs), {"agents", "host", "at", "ticks"})
         for rec in runs["agents"].values():
             self.assertEqual(set(rec), {"at", "ms", "ok", "code", "every", "next", "fails"})
             self.assertTrue(rec["ok"], rec)
+        self.assertEqual(runs["agents"]["market"]["code"], "fetch_failed")         # offline in tests: it says so and asks again soon
         self.assertEqual(set(st.get("crew/health.json")), {"at", "ok", "late", "failing", "host", "ticks24h"})
         self.assertEqual(set(st.get(R.PLAN)), {"at", "focus", "next", "agree", "sources", "skipped"})
         for it in st.get(B.BOARD)["items"]:
@@ -455,6 +473,16 @@ class FullTickTest(unittest.TestCase):
         self.assertEqual(set(st.get(watcher.OUT)), {"at", "summaryAt", "fresh", "new"})
         self.assertTrue({"at", "days", "weekday", "evening", "delivery", "payday", "anomalies"} <= set(st.get(habits.OUT)))
         json.dumps(st.get(freedom.OUT))
+        self.assertEqual(set(st.get("crew/history/daily.json")), {"since", "days"})
+        self.assertIsNone(st.get("crew/market/returns.json"))
+        sg = st.get("crew/strategist/latest.json")
+        self.assertIsNone(sg["needs"])
+        self.assertIn("assumption", sg["method"])                                   # no market history: it says so
+        self.assertEqual(len(sg["affordability"]), 5)
+        self.assertTrue({"at", "paths", "payday", "daysLeft", "liquidAed", "pShort", "low", "needs"} <= set(st.get("crew/runway/latest.json")))
+        self.assertEqual(set(st.get("crew/shifts/latest.json")) >= {"at", "series"}, True)
+        self.assertTrue({"at", "model", "revision", "monthEnd", "rest", "exam", "shown"} <= set(st.get("crew/forecast/latest.json")))
+        self.assertEqual(st.get(R.PLAN)["focus"]["kind"], "cards")                 # the app's urgent item still comes first
 
 
 if __name__ == "__main__":

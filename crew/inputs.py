@@ -78,8 +78,9 @@ def monthly_saving(summary, profile):
     return None
 
 
-def card_debt(summary):
-    """What the cards that cost interest owe in all (the Knowledge rule: not paid in full, or not said and costing something)."""
+def interest_cards(summary):
+    """[(owed, cost over the last 12 months)] for the cards that cost interest (the Knowledge rule: not paid in full, or not said and
+    costing something). A card without its own cost12mAed gets a share of the summary's cardCost12mAed by what it owes."""
     every = [c for c in summary.get("cards") or [] if isinstance(c, dict)]
     cards = [c for c in every if num(c.get("owedAed")) > 0]
     total = num(summary.get("cardCost12mAed"))
@@ -88,13 +89,38 @@ def card_debt(summary):
     pool = [c for c in unknown if c.get("paidInFull") is not True] or unknown
     left = max(0.0, total - known)
     pool_owed = sum(num(c.get("owedAed")) for c in pool)
-    owed = 0.0
+    out = []
     for c in cards:
         cost = num(c.get("cost12mAed")) if c.get("cost12mAed") is not None else (
             left * num(c.get("owedAed")) / pool_owed if c in pool and pool_owed else 0.0)
         if c.get("paidInFull") is False or (c.get("paidInFull") is not True and cost > 0):
-            owed += num(c.get("owedAed"))
-    return owed
+            out.append((num(c.get("owedAed")), cost))
+    return out
+
+
+def card_debt(summary):
+    """What the cards that cost interest owe in all."""
+    return sum(o for o, _c in interest_cards(summary))
+
+
+MAX_CARD_RATE = 1.0     # a cost ratio above 100% a year usually means the balance was paid down lately; it is capped there
+
+
+def card_rates(summary):
+    """[(owed, yearly rate)] costliest first: the rate is what the card cost over the last 12 months divided by what it owes now (the
+    observed cost ratio, never an advertised APR), capped at MAX_CARD_RATE."""
+    out = [(o, min(MAX_CARD_RATE, c / o if o > 0 else 0.0)) for o, c in interest_cards(summary)]
+    return sorted(out, key=lambda x: -x[1])
+
+
+def pot_target(summary, profile, latest=None):
+    """What the cash pots before investing add up to (the app's own pots when it sent them, else 6 + 3 months of spending)."""
+    pots = [p for p in (latest or {}).get("pots") or [] if isinstance(p, dict) and p.get("id") != "free"]
+    if pots:
+        return sum(max(0.0, num(p.get("targetAed"))) for p in pots)
+    a = (profile or {}).get("answers") or {}
+    spend_m = num((summary.get("averages") or {}).get("spendAed"))
+    return round(spend_m * 6) + (round(spend_m * 3) if a.get("family_risk") in FAMILY_YES else 0)
 
 
 def pot_gap(summary, profile, latest=None):

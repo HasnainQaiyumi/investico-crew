@@ -32,7 +32,8 @@ Things to know:
    - Add your SSH key.
    - **Show advanced options → Initialization script**: paste `deploy/oracle/cloud-init.yaml` after changing
      `https://github.com/HasnainQaiyumi/investico-crew.git` to this repository's address.
-3. No inbound port has to be opened: the crew only calls out.
+3. No inbound port has to be opened: the crew only calls out (the database, the optional money summary link, and once a week
+   the market agent's public, keyless downloads from Yahoo's chart API and FRED).
 4. When it is up: `ssh ubuntu@<the VM's address>`, then
    ```
    sudo nano /etc/crew.env          # fill in the database address and token (the file is readable by root only)

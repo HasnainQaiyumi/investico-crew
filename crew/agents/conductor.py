@@ -11,17 +11,61 @@ using the highest level and the largest yearly figure in the group. `agree` coun
 'data' items apply the app's own rules to the same summary, so next to the app's item of that kind they are not a second voice.
 'ok' items never become a focus. The plan (crew/plan.json) is what keeps the crew aligned: every agent gets it as ctx.plan,
 and the board skips a non-urgent post of the focus's kind while one is already live.
+
+Three analysts are read from their own files (each only while fresh, FRESH_H): the runway (kind 'runway': a 20% or higher chance
+the cash runs out before pay day is watch, 50% or higher urgent), the shifts (kind 'shift': a change in the last SHIFT_DAYS days,
+watch when the level went up, note when it went down; money at stake = the extra a day x 365) and the strategist (kind 'plan',
+level note, its first step). When nothing is urgent, the strategist's first step is the focus and the top item moves to the next
+steps: the plan to work optional is the thing to do when nothing is on fire.
 """
 import math
 
 from .. import board as board_mod
 from .. import inputs
 from ..runtime import PLAN, Agent, register
-from ..util import aed, iso, parse_iso, timedelta
+from ..util import aed, iso, parse_day, parse_iso, timedelta
 
 WEIGHT = board_mod.LEVELS
 TRIAGE_MAX_H = 12
 MIRRORS = {"due": {"watcher"}, "data": {"watcher"}}     # kind -> crew agents that apply the app's own rule for that kind
+RUNWAY, SHIFTS, STRATEGIST = "crew/runway/latest.json", "crew/shifts/latest.json", "crew/strategist/latest.json"
+FRESH_H = {RUNWAY: 6, SHIFTS: 36, STRATEGIST: 12}
+SHORT_WATCH, SHORT_URGENT, SHIFT_DAYS = 0.2, 0.5, 60
+WHAT = {"spend": "daily spending", "delivery": "food delivery", "evening": "evening spending"}
+
+
+def _fresh(doc, path, now):
+    at = parse_iso((doc or {}).get("at")) if isinstance(doc, dict) else None
+    return at is not None and now - at <= timedelta(hours=FRESH_H[path])
+
+
+def analyst_signals(store, now):
+    """Signals from the runway, shifts and strategist files (pure apart from reading the store)."""
+    out = []
+    rw = store.get(RUNWAY)
+    if _fresh(rw, RUNWAY, now) and not rw.get("needs") and isinstance(rw.get("pShort"), (int, float)) and rw["pShort"] >= SHORT_WATCH:
+        p = rw["pShort"]
+        out.append({"kind": "runway", "level": "urgent" if p >= SHORT_URGENT else "watch", "aedYear": None, "source": "runway",
+                    "line": "In about %d of 10 simulated futures your cash runs out before pay day (%s), from your own spending days."
+                            % (max(1, round(p * 10)), rw.get("payday"))})
+    sh = store.get(SHIFTS)
+    if _fresh(sh, SHIFTS, now):
+        for s in sh.get("series") or []:
+            d = parse_day(s.get("day")) if isinstance(s, dict) else None
+            if not d or (now.date() - d).days > SHIFT_DAYS or s.get("name") not in WHAT:
+                continue
+            b, a = float(s.get("before") or 0), float(s.get("after") or 0)
+            up = a > b
+            out.append({"kind": "shift", "level": "watch" if up else "note", "aedYear": round((a - b) * 365) if up else None,
+                        "source": "shifts", "line": "Your %s changed around %s: from about %s to about %s a day." % (
+                            WHAT[s["name"]], d.isoformat(), aed(b), aed(a))})
+    st = store.get(STRATEGIST)
+    best = (st or {}).get("best") if isinstance(st, dict) else None
+    if _fresh(st, STRATEGIST, now) and isinstance(best, dict) and best.get("steps"):
+        out.append({"kind": "plan", "level": "note", "aedYear": None, "source": "strategist", "line": str(best["steps"][0]),
+                    "why": "the strategist compared %d plans on %s of the same simulated futures" % (
+                        int(st.get("policies") or 0), format(int(st.get("paths") or 0), ","))})
+    return out
 
 
 def triage_of(latest, now):
@@ -36,11 +80,12 @@ def triage_of(latest, now):
     return latest["triage"], None
 
 
-def signals(board_items, triage):
+def signals(board_items, triage, extra=None):
     out = []
     for i in board_items:
         out.append({"kind": i.get("kind"), "level": i.get("level"), "line": i.get("line"), "aedYear": i.get("aedYear"),
                     "source": i.get("agent")})
+    out += [x for x in extra or [] if isinstance(x, dict)]
     for t in triage or []:
         if isinstance(t, dict) and t.get("kind") and t.get("level") in WEIGHT and isinstance(t.get("line"), str):
             out.append({"kind": t["kind"], "level": t["level"], "line": t["line"], "aedYear": t.get("aedYear"), "source": "knowledge"})
@@ -68,12 +113,14 @@ def rank(sigs):
         best = max(g, key=lambda s: (WEIGHT[s["level"]], _money(s.get("aedYear")), s.get("source") == "knowledge"))
         score = math.log10(10 + money) * (1 + 0.5 * (agree - 1))
         out.append({"kind": kind, "score": round(score, 4), "agree": agree, "level": best["level"], "aedYear": money or None,
-                    "line": best["line"], "agent": best["source"], "sources": sources})
+                    "line": best["line"], "agent": best["source"], "sources": sources, "why": best.get("why")})
     out.sort(key=lambda r: (-WEIGHT[r["level"]], -r["score"], r["kind"]))     # level first, as the app triages; score within it
     return out
 
 
 def why(r):
+    if r.get("why"):
+        return r["why"]
     bits = ["%d agents agree" % r["agree"] if r["agree"] > 1 else "1 agent flagged it"]
     if r.get("aedYear"):
         bits.append("costs about %s a year" % aed(r["aedYear"]))
@@ -86,8 +133,12 @@ def make_plan(ranked, now, skipped=None):
         return {"at": iso(now), "focus": {"kind": "calm", "line": "Nothing needs you right now.", "why": "No agent flagged anything."},
                 "next": [], "agree": 0, "sources": [], "skipped": skip}
     top = ranked[0]
+    plan = next((r for r in ranked if r["kind"] == "plan"), None)
+    if plan is not None and top["level"] != "urgent":
+        top = plan                       # nothing is on fire: the strategist's first step is the thing to do
+    rest = [r for r in ranked if r is not top]
     return {"at": iso(now), "focus": {"kind": top["kind"], "line": top["line"], "why": why(top)},
-            "next": [{"kind": r["kind"], "line": r["line"], "agent": r["agent"]} for r in ranked[1:4]],
+            "next": [{"kind": r["kind"], "line": r["line"], "agent": r["agent"]} for r in rest[:3]],
             "agree": top["agree"], "sources": sorted({s for r in ranked for s in r["sources"]}), "skipped": skip}
 
 
@@ -95,7 +146,7 @@ def run(ctx):
     board_mod.prune(ctx.store, ctx.now)
     items = board_mod.live(ctx.store.get(board_mod.BOARD), ctx.now)
     triage, skipped = triage_of(ctx.store.get(inputs.LATEST), ctx.now)
-    ranked = rank(signals(items, triage))
+    ranked = rank(signals(items, triage, analyst_signals(ctx.store, ctx.now)))
     plan = make_plan(ranked, ctx.now, skipped)
     ctx.store.put(PLAN, plan)
     ctx.log("ok", signals=len(items), kinds=len(ranked), agree=plan["agree"], next=len(plan["next"]))

@@ -13,6 +13,8 @@ python3 -m crew status [--local DIR]
 python3 -m unittest discover -s tests -v
 ```
 
+The main tick stays standard library only; the market agent is the only one that calls out (Yahoo and FRED, no key).
+
 ## What it reads and writes
 
 It **reads** (read-only) three files a companion app keeps in the same table: `money/summary.json` (the totals summary of a
@@ -31,26 +33,111 @@ It **writes** only under `crew/`:
 | `crew/habits/latest.json` | habits | his normal per weekday, evenings and delivery; the payday effect; unusual days |
 | `crew/freedom/latest.json` | freedom | months (and ages) to work optional in the 10/50/90% futures that get there, the share that does, paths, standard error |
 | `crew/watcher/latest.json` | watcher | when the summary is from, whether it is fresh, what it posted |
+| `crew/history/daily.json` | history | `{since, days: [{day, spendAed, deliveryAed, eveningAed, count}]}`: his settled days, up to 3 years |
+| `crew/market/returns.json` | market | `{at, source, months: [{m, stocks, bonds, cash, infl}], from, to}`: real monthly returns |
+| `crew/strategist/latest.json` | strategist | the best way to split his spare money, how it compares, what one-off spends cost (see below) |
+| `crew/runway/latest.json` | runway | `{at, paths, payday, daysLeft, liquidAed, pShort, low: {p10, p50}, needs}`: will the cash last to pay day |
+| `crew/shifts/latest.json` | shifts | `{at, series: [{name, day, before, after, prob}]}`: lasting changes in his daily spending, delivery, evenings |
+| `crew/forecast/latest.json` | forecast | `{at, model, revision, monthEnd, rest, exam: {n, maeModel, maeNaive, passed}, shown}`: this month's total |
 | `crew/health.json` | supervisor | late and failing agents, ticks in the last 24 hours |
+
+`crew/strategist/latest.json`: `{at, paths, policies, method, inputsHash, best: {id, name, steps, monthlyAed: {cards, cushion,
+invest}, cardsClearMonths, months: {p10, p50, p90}, reached, breach}, compare: [{id, name, p50, reached, breach}] (the top 5 plus
+'what you do now' and 'invest everything, ignore the cards'), affordability: [{aed, monthsLater, breachDelta}] (one-off spends of
+5,000 to 100,000 AED), needs}` with `needs` null, `summary`, `salary` or `surplus`. `paths` x `policies` is how many futures were
+simulated. Every file under `crew/` that holds a simulated figure says how it was made in `method`.
 
 ## The agents
 
+In the order a tick runs them: history first, the weekly market download, the analysts, the strategist, then the conductor and
+the supervisor last.
+
+- **history** (every 60 min) keeps a growing memory of his settled days in `crew/history/daily.json`: each summary's days are
+  merged in (never today or the 2 days before it; not the trailing quiet days while the bank data looks behind); a day already
+  kept is replaced only when the summary's value differs (banks add late items); at most 3 years. Every other agent reads the
+  longer series through `crew/series.py` (this memory with the summary's own days on top).
+- **market** (weekly, again after 6 hours when a download fails) keeps real monthly returns for the simulations, from free
+  sources with no key: Yahoo's chart API (monthly adjusted close, dividends reinvested) for VFINX (an S&P 500 index fund) and VBMFX
+  (a total US bond index fund), the 13-week T-bill yield ^IRX (BIL when it fails) and US CPI from FRED's keyless CSV. Real =
+  (1 + nominal) / (1 + inflation) - 1. The window is the longest run of consecutive, plausible months they all have (from 1987
+  on); fewer than 10 years is refused. A failed download keeps the last copy.
 - **watcher** (every 60 min) refreshes the summary when it has a link and token, then checks what cannot wait: a card due
   within 2 days that was not paid in full (urgent), a card over 80% of its limit, bank data 3+ days behind.
-- **habits** (every 60 min) learns his normal: robust baselines (median and MAD) from the summary's window, plus a running
-  memory (exponentially weighted, half-life 60 days) that keeps learning settled days as the window slides (never the last
-  three days, nothing while the bank data looks behind). Days in the last two weeks with a robust z of 3 or more against at least
-  8 comparison days are unusual; a high one is posted once.
-- **freedom** (every 15 min, the long one) runs the path to work optional as a Monte Carlo that accumulates: each run adds as
-  many random futures as fit in its time to one histogram, until a million paths, and starts again when the inputs change.
-  Same model and the same answer as the companion app (5% a year after inflation, 15% yearly swings, card debt and cash pots
-  first, at most 45 years; the 10/50/90% futures are taken over the futures that reach the target, with the share that does).
-  With real data the inputs drift a little on most reads and the histogram then starts again, so most answers come from one
-  run's paths.
-- **conductor** (every 30 min) ranks every kind of signal on the board and in the app's triage (when it is at most 12 hours
-  old) by level first, then by money at stake and how many independent sources agree, and writes one focus.
+- **habits** (every 60 min) learns his normal: robust baselines (median and MAD) from the last 26 weeks of the longer series,
+  plus a running memory (exponentially weighted, half-life 60 days) that keeps learning settled days (never the last three days,
+  nothing while the bank data looks behind). Days in the last two weeks with a robust z of 3 or more against at least 8
+  comparison days are unusual; a high one is posted once.
+- **freedom** (every 15 min) runs the path to work optional as a Monte Carlo that accumulates: each run adds as many random
+  futures as fit in its time to one histogram, until a million paths, and starts again when the inputs change. The companion
+  app's model (cards and cash pots first, then everything invested, 25 x a year of spending, at most 45 years; the 10/50/90%
+  futures are taken over the futures that reach the target, with the share that does) on the shared engine below. With no market
+  history and no swings it is the app's plain compounding exactly (a test checks it); with history, his spending pattern and card
+  interest the answer moves, and `method` says what was used.
+- **shifts** (every 6 hours) looks for lasting changes in his daily spending, food delivery and evening spending with Bayesian
+  online changepoint detection (below).
+- **forecast** (every 6 hours) forecasts this month's total spending and is shown only when it beats the plain rule on his own past
+  (below).
+- **runway** (every 60 min) asks whether his cash lasts until pay day: 20,000 futures of his days to the next pay day, each day
+  a random past day of the same weekday from the last 26 weeks, starting from his liquid cash. `pShort` is the share that goes
+  below zero before the salary arrives; `low` the lowest balance on the way (1-in-10 bad and middle). Card bills and transfers are
+  not modelled. needs: `salary` without a pay day, `summary` without a liquid balance or with under 28 settled days.
+- **strategist** (every 60 min, up to 300 s) compares ways of splitting his spare money each month (below).
+- **conductor** (every 30 min) ranks every kind of signal on the board, in the app's triage (when it is at most 12 hours old) and
+  from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
+  up, note when down; the strategist's first step, note) by level first, then by money at stake and how many independent sources
+  agree, and writes one focus. When nothing is urgent, the strategist's first step is the focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval) or failing (3+ failures
   in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
+
+## Methods
+
+**The shared engine (`crew/sim.py`).** Both freedom and the strategist walk plans through random futures month by month, in real
+terms (income keeps up with inflation; everything is in today's dirhams).
+- *Market*: with the market file, a stationary block bootstrap (Politis & Romano 1994) of the real months: a future is made of
+  blocks of consecutive history months, each starting at a random month with a geometric length of mean 12 months, wrapping round
+  the end. Stocks, bonds, cash and inflation always come from the same month, so their links and the crashes (1987, 2000-02,
+  2008, 2020, 2022 are in the window) stay as they happened. The invested pot follows the stocks, cash the T-bills, and card debt
+  shrinks with each month's inflation. Without the file: the app's lognormal assumption (5% a year after inflation, 15% yearly
+  swings; cash earns nothing). A test checks the bootstrap keeps the sample mean. Note: US shares returned about 8% a year after
+  inflation over that window, more than the app's 5%: a strong period for one country, which is why the answer is labelled
+  'simulated from history, not a promise'.
+- *His money*: each month he keeps his average saving, moved by that month's spending: his average month times one of his own
+  month-to-month ratios (complete months of the longer series, else the tracker's monthly flows; none: every month is average).
+  Card debt grows at what each card cost him over the last 12 months divided by what it owes now, a twelfth a month (the observed
+  cost ratio, never an advertised rate; capped at 100% a year), until paid. A month he cannot pay from cash goes on the costliest
+  card.
+- *Common random numbers*: a batch of futures is drawn once from a seeded generator and every plan is walked through the same
+  futures (a future is drawn lazily, four years at a time, from its own generator, so it is the same whichever plan reads it
+  first). Two identical plans therefore get identical results, and a difference between plans is the plans, not luck.
+
+**The strategist.** Plans: a grid of (share of the spare money on top to the cards: 0, 25, 50, 75, 100%) x (cash cushion before
+investing: 0, 1, 3, 6 months of spending) with the rest invested, plus 'cards first (costliest first), then the cash pots, then
+invest' (the app's order), 'what you do now' (nothing extra on the cards, everything kept in cash) and 'invest everything, ignore
+the cards'. Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
+month's spare money. In its futures each month has a 3% chance of an emergency costing an extra month of spending. Work optional:
+invested + cash - card debt reaches 25 x a year of spending. Breach: in the first 10 years, a month ends with no cash while a card
+still owes, in an emergency month, or because it could not be paid without borrowing. Score: the median months to work optional
+among plans with a breach chance of 5% or less; ties go to the smaller 90th percentile, then the smaller mean. The futures
+accumulate across runs until 1,000,000 simulated futures (futures x plans) and start again when the inputs change. Affordability
+re-runs the best plan on 2,000 common futures with a one-off spend now. The steps are plain sentences built from these numbers.
+
+**Shifts.** Bayesian online changepoint detection (Adams & MacKay 2007) on log(1 + AED) of settled days: the run-length posterior
+(how long ago the current stretch began) is updated each day with a constant hazard (1 in 120 days) and a normal-gamma model per
+stretch (Student-t predictive; prior mean the series' own, prior spread the median variance of its 21-day stretches). A change is
+reported only when, within the 120 days after it, the posterior puts 0.8 or more of its mass within 3 days of it, with 21 or more
+days on each side, and the average AED a day moved by 25% or more. On synthetic series with lognormal day-to-day noise of 35%, a
+70% change is found within 3 days nearly every time, a 50% change about half the time, a 30% change rarely; a steady series (with a
+weekly pattern, or mostly-zero like food delivery) gives none. Tests check both.
+
+**Forecast.** Two forecasters as Monte Carlo of the days left this month: the baseline, each day drawn from the same weekday in
+the last 8 weeks (its mean is the plain same-weekday average), and the model, the same weekday in the last 26 weeks, each week
+weighing half as much every 8 weeks back, every day capped at the 95th percentile of those weeks. The exam is a rolling-origin
+backtest on his own days: origins 7 days apart, each forecasting the next 7 days' total from the days before it only; the typical
+miss is the mean absolute error. The model is shown only with 30+ origins and a smaller miss than the baseline; otherwise the
+baseline's numbers are published as 'weekday average' and `note` says why.
+
+**Honesty labels.** Freedom and the strategist say 'simulated from history, not a promise' and name their market in `method`.
+The runway says it is daily spending only. The forecast names the model it shows and its exam. Nothing is a prediction of a market.
 
 ## How they stay aligned
 
@@ -96,6 +183,8 @@ To keep that unlikely:
    `crew/<name>/`, posts to the board with `ctx.post({...})`, logs with `ctx.log("ok", n=...)` and returns `{"code": "ok"}`.
    Use `ctx.time_left()` for long work, `ctx.state()` / `ctx.save_state()` for memory, `ctx.plan` to see the focus.
 2. Register it at the bottom: `register(Agent("name", every=MINUTES, budget=SECONDS, order=N, run=run, doc=__doc__))`.
-   Analysts use an order below 80 (the conductor) and 90 (the supervisor).
+   Analysts use an order below 80 (the conductor) and 90 (the supervisor). A run that wants to be asked again sooner than its
+   interval (a failed download, say) returns `{"code": ..., "next_in": MINUTES}`.
+   Read his days with `crew.series.days(ctx.store, summary)` (the longer series), not the summary's window alone.
 3. Import it in `crew/agents/__init__.py`.
 4. Add tests with synthetic fixtures, including that it prints nothing personal.

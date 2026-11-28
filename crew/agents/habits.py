@@ -1,7 +1,8 @@
 """Habits: his own normal, learned day by day, and the days that broke it.
 
 Two kinds of memory:
-* robust baselines from the summary's window: per weekday the median and a MAD-based spread (1.4826 x MAD), the same for evening
+* robust baselines from the last 26 weeks of the longer series (crew.series: the history agent's settled days plus the summary's
+  own days): per weekday the median and a MAD-based spread (1.4826 x MAD), the same for evening
   and food-delivery spending. One big day barely moves a median, so a single splurge cannot hide the next one;
 * a running memory that keeps learning when the summary's window slides: per weekday (and for evening and delivery) an
   exponentially weighted mean and variance, each day weighing half as much after HALF_LIFE_DAYS (60 days). A day is learned once
@@ -18,7 +19,7 @@ import calendar
 import math
 from datetime import date, timedelta
 
-from .. import inputs
+from .. import inputs, series
 from ..runtime import Agent, register
 from ..util import WEEKDAYS, iso, num, parse_day, today_of
 
@@ -26,6 +27,7 @@ OUT = "crew/habits/latest.json"
 HALF_LIFE_DAYS = 60
 SETTLE_DAYS = 2
 RECENT_DAYS, MIN_COMPARE, Z_CUT = 14, 8, 3.0
+WINDOW_DAYS = 182          # the robust baselines look back 26 weeks of the longer series (history + the summary's own days)
 SERIES = {"day": "spendAed", "evening": "eveningAed", "delivery": "deliveryAed"}
 BOARD_KIND = {"day": "spend_day", "evening": "evening", "delivery": "delivery"}
 
@@ -185,7 +187,10 @@ def run(ctx):
                             "anomalies": [], "needs": "summary"})
         return {"code": "no_summary"}
     st = ctx.state({}) or {}
-    out, mem, learned = analyse(summary, profile, st.get("ew") or {}, today_of(summary, ctx.now))
+    today = today_of(summary, ctx.now)
+    cut = (today - timedelta(days=WINDOW_DAYS)).isoformat()
+    longer = dict(summary, days=[r for r in series.days(ctx.store, summary) if r["day"] >= cut])
+    out, mem, learned = analyse(longer, profile, st.get("ew") or {}, today)
     out = dict({"at": iso(ctx.now)}, **out)
     ctx.store.put(OUT, out)
     ctx.save_state({"ew": mem, "at": iso(ctx.now)})

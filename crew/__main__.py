@@ -54,6 +54,20 @@ def status(store, out=None):
     hb = store.get("crew/habits/latest.json") or {}
     say("habits", "days=%d" % int(hb.get("days") or 0), "anomalies=%d" % len(hb.get("anomalies") or []), out=out)
 
+    def doc(path):
+        d = store.get(path)
+        return d if isinstance(d, dict) else {}
+    say("history", "days=%d" % len(doc("crew/history/daily.json").get("days") or []), out=out)
+    say("market", "months=%d" % len(doc("crew/market/returns.json").get("months") or []), out=out)
+    sg = doc("crew/strategist/latest.json")
+    say("strategist", "paths=%d" % int(sg.get("paths") or 0), "policies=%d" % int(sg.get("policies") or 0),
+        "needs=" + runtime.safe_code(sg.get("needs") or "none"), out=out)
+    rw = doc("crew/runway/latest.json")
+    say("runway", "paths=%d" % int(rw.get("paths") or 0), "needs=" + runtime.safe_code(rw.get("needs") or "none"), out=out)
+    say("shifts", "found=%d" % len(doc("crew/shifts/latest.json").get("series") or []), out=out)
+    fc = doc("crew/forecast/latest.json")
+    say("forecast", "origins=%d" % int((fc.get("exam") or {}).get("n") or 0), "shown=%d" % int(bool(fc.get("shown"))), out=out)
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m crew")

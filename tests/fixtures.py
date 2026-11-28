@@ -41,3 +41,16 @@ LATEST = {"made": (NOW - timedelta(hours=1)).isoformat(), "triage": [
     {"kind": "evening", "level": "watch", "line": "Evenings are above usual.", "aedYear": None},
     {"kind": "subs", "level": "ok", "line": "Subscriptions look fine.", "aedYear": 2400},
 ]}
+
+
+def returns_doc(n=240, start=(2000, 1)):
+    """Made-up real monthly returns: a repeating, round pattern (no real market history)."""
+    pat = [(0.02, 0.003, 0.001), (-0.01, 0.002, 0.001), (0.03, 0.004, 0.001), (-0.04, 0.006, 0.001), (0.01, 0.002, 0.001),
+           (0.025, 0.001, 0.001)]
+    y, m = start
+    months = []
+    for i in range(n):
+        s, b, c = pat[i % len(pat)]
+        months.append({"m": "%04d-%02d" % (y, m), "stocks": s, "bonds": b, "cash": c, "infl": 0.002})
+        y, m = (y, m + 1) if m < 12 else (y + 1, 1)
+    return {"at": NOW.isoformat(), "source": ["made up"], "months": months, "from": months[0]["m"], "to": months[-1]["m"]}
