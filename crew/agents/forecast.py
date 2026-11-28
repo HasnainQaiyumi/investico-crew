@@ -11,6 +11,9 @@ forecaster gives the total of the next 7 days using only the days before the ori
 those 7-day totals. The model is shown (`shown`, `model` names it) only with at least 30 origins and a smaller typical miss than the
 baseline; otherwise the baseline's numbers are published and `note` says why. monthEnd = what is already spent this month (the
 summary's days, today included) + the rest (tomorrow to the month's end), each as the 10/50/90% of the futures.
+
+The learned forecaster (`python -m crew.ml forecast`, its own daily workflow) writes the same file with `by` "ml". While its copy
+is younger than ML_FRESH_H hours and for this month, this agent leaves it in place (code `ml_fresh`); it is the fallback.
 """
 import calendar
 import random
@@ -18,13 +21,14 @@ from datetime import date, timedelta
 
 from .. import inputs, series
 from ..runtime import Agent, register
-from ..util import iso, today_of
+from ..util import iso, parse_iso, today_of
 
 OUT = "crew/forecast/latest.json"
 PATHS = 5000
 NAIVE_WEEKS, MODEL_WEEKS, HALF_WEEKS, CAP_Q = 8, 26, 8.0, 0.95
 HORIZON, MIN_ORIGINS = 7, 30
 REVISION = "f1"
+ML_FRESH_H = 30           # hours a copy from the learned forecaster (crew/ml/forecast.py) is kept in place of this agent's own
 MODEL_NAME, NAIVE_NAME = "weekday, recent weeks weigh more, big one-offs capped", "weekday average"
 
 
@@ -105,10 +109,21 @@ def rest_of_month(by, origin, days, use_model, paths, seed):
     return tuple(round(tot[min(paths - 1, int(q * paths))], 2) for q in (0.1, 0.5, 0.9))
 
 
+def ml_fresh(doc, now, today):
+    """True when the file holds the learned forecaster's copy, made within ML_FRESH_H hours, for this month."""
+    if not isinstance(doc, dict) or doc.get("by") != "ml" or doc.get("month") != today.isoformat()[:7]:
+        return False
+    at = parse_iso(doc.get("at"))
+    return at is not None and timedelta(0) <= now - at < timedelta(hours=ML_FRESH_H)
+
+
 def run(ctx):
     summary, _profile, _latest = inputs.load(ctx.store)
+    if ml_fresh(ctx.store.get(OUT), ctx.now, today_of(summary, ctx.now)):
+        ctx.log("ml_fresh")
+        return {"code": "ml_fresh"}
     if not summary:
-        ctx.store.put(OUT, {"at": iso(ctx.now), "model": None, "revision": REVISION, "monthEnd": None, "rest": None,
+        ctx.store.put(OUT, {"at": iso(ctx.now), "by": "tick", "model": None, "revision": REVISION, "monthEnd": None, "rest": None,
                             "exam": {"n": 0, "maeModel": None, "maeNaive": None, "passed": False}, "shown": False, "needs": "summary"})
         ctx.log("no_summary")
         return {"code": "no_summary"}
@@ -135,8 +150,8 @@ def run(ctx):
         note = "Only %d past weeks to test on (30 needed), so the plain weekday average is shown." % ex["n"]
     else:
         note = "The model did not beat the plain weekday average on %d past weeks of your own days, so the average is shown." % ex["n"]
-    ctx.store.put(OUT, {"at": iso(ctx.now), "model": MODEL_NAME if shown else NAIVE_NAME, "revision": REVISION,
-                        "monthEnd": month_end, "rest": rest, "exam": ex, "shown": shown, "note": note, "needs": None})
+    ctx.store.put(OUT, {"at": iso(ctx.now), "by": "tick", "month": today.isoformat()[:7], "model": MODEL_NAME if shown else NAIVE_NAME,
+                        "revision": REVISION, "monthEnd": month_end, "rest": rest, "exam": ex, "shown": shown, "note": note, "needs": None})
     ctx.log("ok", origins=ex["n"], shown=shown, days=len(ahead))
     return {"code": "ok"}
 

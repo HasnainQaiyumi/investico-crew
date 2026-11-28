@@ -14,6 +14,8 @@ together; the work is never done twice.
      if you want the crew to read fresh numbers itself
 3. **Actions** tab → enable workflows if GitHub asks. The `crew` workflow then runs every 15 minutes (GitHub often starts
    scheduled jobs late; that is fine). To run it at once: Actions → crew → Run workflow (optionally name one agent to force).
+   The `forecast` workflow (the learned spending forecaster) runs once a day at 02:17 UTC with the same two database secrets;
+   it installs its own packages (CPU-only torch, a few minutes of a public runner) and caches only the model weights.
 
 Things to know:
 - **The logs are public.** The crew prints only agent names, durations, counts and short codes. Never add a `print` of

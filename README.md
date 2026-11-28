@@ -4,16 +4,24 @@ Small agents that keep working on one person's money numbers around the clock. T
 table (Turso, or a folder of JSON files), run on free hosts (GitHub Actions, an Oracle Cloud Always Free VM, optionally a
 daily Vercel call), and agree on one thing to look at.
 
-Python 3.11+, standard library only. No packages to install. MIT licence.
+Python 3.11+, standard library only: no packages to install for the crew itself. The optional learned forecaster (`crew/ml/`)
+has its own pinned packages and its own workflow. MIT licence.
 
 ```
 python3 -m crew tick [--budget 600] [--host github|oracle|vercel|local] [--local DIR] [--force AGENT]
 python3 -m crew forever [--host oracle]
 python3 -m crew status [--local DIR]
 python3 -m unittest discover -s tests -v
+
+# the learned spending forecaster, a separate job with its own packages (crew/ml/requirements.txt):
+pip install -r crew/ml/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+python3 -m crew.ml fetch                       # the pinned model into the Hugging Face cache, checked by hash
+python3 -m crew.ml forecast [--local DIR]       # exam, forecast, write, under the lease
 ```
 
-The main tick stays standard library only; the market agent is the only one that calls out (Yahoo and FRED, no key).
+The main tick stays standard library only; the market agent is the only one that calls out (Yahoo and FRED, no key). The one
+job that needs machine-learning packages (`crew/ml/`, below) runs in its own workflow and imports them only inside the functions
+that use them, so the tests run anywhere without them.
 
 ## What it reads and writes
 
@@ -38,7 +46,8 @@ It **writes** only under `crew/`:
 | `crew/strategist/latest.json` | strategist | the best way to split his spare money, how it compares, what one-off spends cost (see below) |
 | `crew/runway/latest.json` | runway | `{at, paths, payday, daysLeft, liquidAed, pShort, low: {p10, p50}, needs}`: will the cash last to pay day |
 | `crew/shifts/latest.json` | shifts | `{at, series: [{name, day, before, after, prob}]}`: lasting changes in his daily spending, delivery, evenings |
-| `crew/forecast/latest.json` | forecast | `{at, model, revision, monthEnd, rest, exam: {n, maeModel, maeNaive, passed}, shown}`: this month's total |
+| `crew/forecast/latest.json` | forecast, or the ML job | `{at, by, month, model, revision, monthEnd, rest, exam: {n, maeModel, maeNaive, passed}, shown}`: this month's total (`by` "ml" or "tick") |
+| `crew/forecast/ml.json` | the ML job | its last run (at, ok, code, ms, fails in a row) |
 | `crew/health.json` | supervisor | late and failing agents, ticks in the last 24 hours |
 
 `crew/strategist/latest.json`: `{at, paths, policies, method, inputsHash, best: {id, name, steps, monthlyAed: {cards, cushion,
@@ -76,7 +85,8 @@ the supervisor last.
 - **shifts** (every 6 hours) looks for lasting changes in his daily spending, food delivery and evening spending with Bayesian
   online changepoint detection (below).
 - **forecast** (every 6 hours) forecasts this month's total spending and is shown only when it beats the plain rule on his own past
-  (below).
+  (below). It is the fallback for the learned forecaster: while that job's copy is under 30 hours old and for this month, it
+  leaves it in place (code `ml_fresh`).
 - **runway** (every 60 min) asks whether his cash lasts until pay day: 20,000 futures of his days to the next pay day, each day
   a random past day of the same weekday from the last 26 weeks, starting from his liquid cash. `pShort` is the share that goes
   below zero before the salary arrives; `low` the lowest balance on the way (1-in-10 bad and middle). Card bills and transfers are
@@ -86,8 +96,8 @@ the supervisor last.
   from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
   up, note when down; the strategist's first step, note) by level first, then by money at stake and how many independent sources
   agree, and writes one focus. When nothing is urgent, the strategist's first step is the focus.
-- **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval) or failing (3+ failures
-  in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
+- **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
+  last run record names, as the daily ML job's does) or failing (3+ failures in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
 
 ## Methods
 
@@ -135,6 +145,36 @@ weighing half as much every 8 weeks back, every day capped at the 95th percentil
 backtest on his own days: origins 7 days apart, each forecasting the next 7 days' total from the days before it only; the typical
 miss is the mean absolute error. The model is shown only with 30+ origins and a smaller miss than the baseline; otherwise the
 baseline's numbers are published as 'weekday average' and `note` says why.
+
+**The learned forecaster (`crew/ml/forecast.py`, `.github/workflows/forecast.yml`, daily at 02:17 UTC).** The same question
+and the same exam, with a pretrained neural forecaster: Amazon Chronos-Bolt small (47,718,016 parameters, Apache-2.0), pinned to
+Hugging Face revision `772f3d25d38aec6d914c8949dab4462e2d46f5d8` (2025-11-21) and checked by hash before it is loaded
+(`model.safetensors` sha256, `config.json` git blob), with `chronos-forecasting` 2.3.2 and the CPU-only torch 2.14.1 (every
+package pinned exactly in `crew/ml/requirements.txt`). It is not retrained: it reads up to three years of his settled days
+(`crew/history/daily.json` with the summary's days on top; the summary alone when there is no history) and gives the 10%...90%
+quantiles of each day ahead.
+- *Exam*: the tick agent's rolling-origin backtest, on the same origins (7 days apart, at least 8 weeks before each), each origin
+  seeing only the days before it; the model's 7-day total (the middle of its futures) and the plain rule's (the same weekday
+  average of the last 8 weeks, the tick agent's own function) are scored by mean absolute error. Published with `model`
+  "chronos-bolt-small" and `shown` true only with 30+ origins and a smaller error; otherwise the plain rule's numbers go out with
+  `model` "weekday average", `shown` false and a `note` saying why. A forecast that has not passed is never shown.
+- *Totals*: Chronos-Bolt gives quantiles, not sample paths, and quantiles do not add up. Each total (the rest of the month,
+  the next 7 days) is 5,000 futures in which every day is drawn from its own quantiles, independently of the others (linear
+  between them, straight-line tails, never below zero); month end = spent so far this month + the rest. Days that move together
+  make the real range wider than that, so the exam also counts how often the 10-90% range of a 7-day total held the real one
+  (`cover80`, with `coverNaive80` for the plain rule), and `method` says it in words. Extra fields: `next7`, `daily` (each day's
+  10/50/90%), `examined`, `parameters`, `exam.ratio` (model error / plain-rule error).
+- *Running beside the tick*: it takes the crew's lease (waits up to 2 minutes for a tick to finish, else ends quietly), writes the
+  run under the agent id `forecast` in `crew/runs.json` with `every` 1440 and `next` 30 hours later, so the tick's forecast agent
+  is not due while the job keeps running and takes over by itself when it stops. A model that does not load is a failed run and
+  publishes nothing (the last copy stays until it is 30 hours old).
+- *Synthetic check* (made-up days, CPU with 4 cores): loading takes about 3.5 s; on 120 days, 8 origins, not shown (too few); on
+  600 days, 77 origins, the model's error was 0.87 of the plain rule's and it was shown, but its 10-90% range held only 65% of the
+  weeks (too narrow; the plain rule's held 78%). The whole job ran in under 5 s.
+- *The workflow*: Python 3.12 on ubuntu-latest, read-only contents, 30-minute limit, no artifacts. The packages come from PyPI
+  and the PyTorch CPU index; the weights are fetched (and their hashes checked) in a step with no secrets, cached under a key
+  that names the pinned revision (the weights only, never data), and the forecast step runs offline from the Hub with only the
+  two database secrets.
 
 **Honesty labels.** Freedom and the strategist say 'simulated from history, not a promise' and name their market in `method`.
 The runway says it is daily spending only. The forecast names the model it shows and its exam. Nothing is a prediction of a market.

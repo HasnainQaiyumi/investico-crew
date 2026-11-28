@@ -1,6 +1,7 @@
 """Supervisor: checks the crew itself, last in every tick it is due.
 
-late = an agent that has not run within twice its own interval (or never ran); failing = 3 or more failed runs in a row.
+late = an agent that has not run within twice its own interval (or never ran; the interval its last run record names when that is
+longer, as for the forecast, whose daily ML job records itself with every=1440); failing = 3 or more failed runs in a row.
 crew/health.json: {at, ok, late, failing, host, ticks24h}. On the GitHub host it also writes `.keepalive` (today's date only) in
 the repository's working tree once a calendar month and sets `keepalive=true` in $GITHUB_OUTPUT, so the workflow commits it:
 GitHub turns off scheduled workflows in a repository with no commits for 60 days.
@@ -21,7 +22,10 @@ def health(runs, registry, now, host):
     for a in registry:
         r = recs.get(a.id) or {}
         at = parse_iso(r.get("at"))
-        if a.id != "supervisor" and (at is None or now - at > timedelta(minutes=2 * a.every)):
+        every = a.every
+        if isinstance(r.get("every"), int) and not isinstance(r.get("every"), bool):
+            every = max(every, min(r["every"], 7 * 1440))
+        if a.id != "supervisor" and (at is None or now - at > timedelta(minutes=2 * every)):
             late.append(a.id)
         if int(r.get("fails") or 0) >= 3:
             failing.append(a.id)
