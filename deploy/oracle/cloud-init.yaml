@@ -1,0 +1,106 @@
+#cloud-config
+# The crew on an Oracle Cloud "Always Free" Ubuntu VM (Ampere A1, 4 cores, 24 GB). Paste this whole file into
+# "Show advanced options" -> "Initialization script" when you create the instance. No inbound port is needed: the crew only
+# makes outgoing HTTPS calls (to Turso and, optionally, to the Money summary).
+#
+# After the VM starts: ssh in, fill in /etc/crew.env (sudo nano /etc/crew.env), then: sudo systemctl restart crew
+# Check it with: sudo journalctl -u crew -n 50     and     sudo -u crew python3 -m crew status   (run in /opt/crew)
+
+package_update: true
+package_upgrade: true
+packages:
+  - python3
+  - git
+  - unattended-upgrades
+
+users:
+  - default
+  - name: crew
+    system: true
+    shell: /usr/sbin/nologin
+    home: /opt/crew-home
+
+write_files:
+  - path: /etc/crew.env
+    permissions: "0600"
+    owner: root:root
+    content: |
+      # Fill these in, then: sudo systemctl restart crew
+      INVESTICO_TURSO_URL=libsql://YOUR-DATABASE.turso.io
+      INVESTICO_TURSO_TOKEN=PASTE-THE-DATABASE-TOKEN-HERE
+      # Optional: the Money section's summary link and its token (32+ characters)
+      MONEY_SUMMARY_URL=
+      MONEY_AGENT_TOKEN=
+
+  - path: /etc/systemd/system/crew.service
+    content: |
+      [Unit]
+      Description=crew agents (python -m crew forever)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=crew
+      WorkingDirectory=/opt/crew
+      EnvironmentFile=/etc/crew.env
+      ExecStart=/usr/bin/python3 -m crew forever --host oracle --budget 600
+      Restart=always
+      RestartSec=30
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+      ReadWritePaths=/opt/crew
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /usr/local/bin/crew-update
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Pull the newest code; restart the crew only when something changed.
+      set -e
+      cd /opt/crew
+      before=$(git rev-parse HEAD)
+      sudo -u crew git pull --ff-only --quiet
+      after=$(git rev-parse HEAD)
+      if [ "$before" != "$after" ]; then
+        systemctl restart crew
+      fi
+
+  - path: /etc/systemd/system/crew-update.service
+    content: |
+      [Unit]
+      Description=Pull the crew's newest code
+      After=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/crew-update
+
+  - path: /etc/systemd/system/crew-update.timer
+    content: |
+      [Unit]
+      Description=Pull the crew's newest code every 10 minutes
+
+      [Timer]
+      OnBootSec=5min
+      OnUnitActiveSec=10min
+
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+runcmd:
+  # Replace OWNER/REPO with the public repository of the crew (for example the account name and the repository's name).
+  - git clone https://github.com/OWNER/REPO.git /opt/crew
+  - chown -R crew:crew /opt/crew
+  - git config --system --add safe.directory /opt/crew
+  - systemctl daemon-reload
+  - systemctl enable --now crew-update.timer
+  - systemctl enable --now crew.service

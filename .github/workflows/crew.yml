@@ -1,0 +1,61 @@
+# The crew's tick on GitHub's runners. This repository is public, so its Actions minutes are free, and its logs are public too:
+# the crew prints only agent ids, durations, counts and short status codes.
+name: crew
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run this agent now, due or not (watcher, habits, freedom, conductor, supervisor); empty for none"
+        required: false
+        default: ""
+
+permissions:
+  contents: write          # only for the monthly .keepalive commit
+
+concurrency:
+  group: crew
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tick
+        id: tick
+        env:
+          INVESTICO_TURSO_URL: ${{ secrets.INVESTICO_TURSO_URL }}
+          INVESTICO_TURSO_TOKEN: ${{ secrets.INVESTICO_TURSO_TOKEN }}
+          MONEY_SUMMARY_URL: ${{ secrets.MONEY_SUMMARY_URL }}
+          MONEY_AGENT_TOKEN: ${{ secrets.MONEY_AGENT_TOKEN }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          if [ -z "$INVESTICO_TURSO_URL" ] || [ -z "$INVESTICO_TURSO_TOKEN" ]; then
+            echo "crew: the Turso secrets are not set in this repository; nothing to do"
+            exit 0
+          fi
+          if [ -n "$FORCE" ]; then
+            python -m crew tick --host github --budget 900 --force "$FORCE"
+          else
+            python -m crew tick --host github --budget 900
+          fi
+
+      - name: Commit .keepalive (once a month, so GitHub keeps the schedule on)
+        if: steps.tick.outputs.keepalive == 'true'
+        run: |
+          if [ -n "$(git status --porcelain -- .keepalive)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .keepalive
+            git commit -m "keepalive"
+            git push
+          fi

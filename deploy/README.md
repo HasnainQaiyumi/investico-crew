@@ -1,0 +1,54 @@
+# Running the crew
+
+The same code runs on every host. Only one host ticks at a time: each tick takes a lease in the database
+(`crew/lock.json`), and a second host that finds it taken simply waits for its next turn. So you can run GitHub and Oracle
+together; the work is never done twice.
+
+## GitHub Actions (free in a public repository)
+
+1. Put this code in a **public** repository (public repositories get free Actions minutes).
+2. In the repository: **Settings → Secrets and variables → Actions → New repository secret**, add:
+   - `INVESTICO_TURSO_URL`: the database address, for example `libsql://your-database.turso.io`
+   - `INVESTICO_TURSO_TOKEN`: the database token
+   - optional `MONEY_SUMMARY_URL` and `MONEY_AGENT_TOKEN`: the Money section's summary link (https) and its token (32+ characters),
+     if you want the crew to read fresh numbers itself
+3. **Actions** tab → enable workflows if GitHub asks. The `crew` workflow then runs every 15 minutes (GitHub often starts
+   scheduled jobs late; that is fine). To run it at once: Actions → crew → Run workflow (optionally name one agent to force).
+
+Things to know:
+- **The logs are public.** The crew prints only agent names, durations, counts and short codes. Never add a `print` of
+  anything read from the database.
+- Secrets are never shown in logs; GitHub also masks them.
+- Without the two database secrets the job prints one line and stops (so a fork does nothing).
+- GitHub switches off scheduled workflows after 60 days without a commit. The supervisor writes `.keepalive` (a date) once a
+  month and the workflow commits it, which keeps the schedule on.
+
+## Oracle Cloud "Always Free" VM (runs all the time)
+
+1. Create an Oracle Cloud account (it asks for a card to check who you are; Always Free resources are not charged).
+2. **Compute → Instances → Create instance**:
+   - Image: **Ubuntu** (22.04 or 24.04). Shape: **Ampere (VM.Standard.A1.Flex)**, up to 4 cores and 24 GB stay free.
+   - Add your SSH key.
+   - **Show advanced options → Initialization script**: paste `deploy/oracle/cloud-init.yaml` after changing
+     `https://github.com/OWNER/REPO.git` to this repository's address.
+3. No inbound port has to be opened: the crew only calls out.
+4. When it is up: `ssh ubuntu@<the VM's address>`, then
+   ```
+   sudo nano /etc/crew.env          # fill in the database address and token (the file is readable by root only)
+   sudo systemctl restart crew
+   sudo journalctl -u crew -n 50    # see it tick
+   ```
+5. Every 10 minutes `crew-update.timer` pulls the newest code from the repository and restarts the crew only when something
+   changed. Security updates install themselves (unattended-upgrades).
+
+## Vercel (optional, a daily nudge)
+
+Not needed. If you want a third host, a daily Vercel cron can run `python -m crew tick --host vercel --budget 250` with the same
+two environment variables. The lease keeps it from clashing with the others.
+
+## On your own computer
+
+```
+python3 -m crew tick --host local --local ./data      # a folder of JSON files instead of the database
+python3 -m crew status --local ./data
+```

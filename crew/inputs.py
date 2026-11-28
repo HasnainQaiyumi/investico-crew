@@ -1,0 +1,116 @@
+"""Reading the Knowledge app's money files (read-only for the crew) and the few rules both apps must agree on.
+
+The rules mirror the Knowledge app's money.py so the crew and the app give the same middle answer:
+* income: a declared salary, else a detected one, else the salary typed in Setup (profile.salary), else flows that cover at least
+  half of what goes out;
+* monthly saving: averages.keptAed when positive, else income minus spending minus money sent out;
+* card debt: cards that still owe and are not paid in full (or, when not told, cost something over the last 12 months);
+* cash pots filled before investing: the pots the companion app worked out (money/latest.json `pots`, every pot but the
+  invested 'free' one, what is still missing of each); without them, an emergency fund of 6 months of spending and a family fund
+  of 3 months (unless the profile's answer says the person would not cover a family emergency), filled from cash in that order.
+"""
+from .util import num
+
+SUMMARY, LATEST, PROFILE = "money/summary.json", "money/latest.json", "money/profile.json"
+FAMILY_YES = ("Most or all of it", "A fair share", "Not sure", None)     # the companion app's answer options that keep a family fund
+
+
+def load(store):
+    s = store.get(SUMMARY)
+    p = store.get(PROFILE)
+    latest = store.get(LATEST)
+    return (s if isinstance(s, dict) and s else None, p if isinstance(p, dict) else {}, latest if isinstance(latest, dict) else {})
+
+
+def clean_salary(raw):
+    if not isinstance(raw, dict):
+        return None
+    try:
+        a = float(raw.get("aed"))
+        day = int(raw.get("payDay")) if raw.get("payDay") not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+    if not (100 <= a <= 10_000_000) or (day is not None and not 1 <= day <= 31):
+        return None
+    return {"aed": a, "payDay": day}
+
+
+def income(summary, profile):
+    """{aed, payDay, source} with source declared | detected | setup | flows | None."""
+    sal = summary.get("salary") or {}
+    if num(sal.get("aed")) > 0:
+        return {"aed": num(sal["aed"]), "payDay": sal.get("payDay"), "source": "declared"}
+    det = summary.get("salaryDetected") or {}
+    if isinstance(det, dict) and num(det.get("aed")) > 0:
+        return {"aed": num(det["aed"]), "payDay": det.get("payDay"), "source": "detected"}
+    st = clean_salary((profile or {}).get("salary"))
+    if st:
+        return {"aed": st["aed"], "payDay": st["payDay"], "source": "setup"}
+    avg = summary.get("averages") or {}
+    ins = [num(f.get("inAed")) for f in summary.get("flows") or [] if isinstance(f, dict) and num(f.get("inAed")) > 0]
+    avg_in = num(avg.get("inAed")) or (sum(ins) / len(ins) if ins else 0.0)
+    out_m = num(avg.get("spendAed")) + num(avg.get("sentOutAed"))
+    if avg_in > 0 and avg_in >= 0.5 * out_m:
+        return {"aed": avg_in, "payDay": None, "source": "flows"}
+    return {"aed": None, "payDay": None, "source": None}
+
+
+def pay_day(summary, profile):
+    d = income(summary, profile).get("payDay") or (summary.get("payday") if isinstance(summary.get("payday"), int) else None)
+    try:
+        d = int(d) if d is not None else None
+    except (TypeError, ValueError):
+        return None
+    return d if d and 1 <= d <= 31 else None
+
+
+def monthly_saving(summary, profile):
+    """What he keeps a month, or None when his income is unknown."""
+    avg = summary.get("averages") or {}
+    kept, spend, sent = num(avg.get("keptAed")), num(avg.get("spendAed")), num(avg.get("sentOutAed"))
+    inc = income(summary, profile)
+    if kept > 0:
+        return kept
+    if inc["source"] in ("declared", "detected", "setup"):
+        return inc["aed"] - spend - sent
+    if inc["source"] == "flows":
+        return kept if "keptAed" in avg else inc["aed"] - spend - sent
+    return None
+
+
+def card_debt(summary):
+    """What the cards that cost interest owe in all (the Knowledge rule: not paid in full, or not said and costing something)."""
+    every = [c for c in summary.get("cards") or [] if isinstance(c, dict)]
+    cards = [c for c in every if num(c.get("owedAed")) > 0]
+    total = num(summary.get("cardCost12mAed"))
+    known = sum(num(c.get("cost12mAed")) for c in every if c.get("cost12mAed") is not None)
+    unknown = [c for c in cards if c.get("cost12mAed") is None]
+    pool = [c for c in unknown if c.get("paidInFull") is not True] or unknown
+    left = max(0.0, total - known)
+    pool_owed = sum(num(c.get("owedAed")) for c in pool)
+    owed = 0.0
+    for c in cards:
+        cost = num(c.get("cost12mAed")) if c.get("cost12mAed") is not None else (
+            left * num(c.get("owedAed")) / pool_owed if c in pool and pool_owed else 0.0)
+        if c.get("paidInFull") is False or (c.get("paidInFull") is not True and cost > 0):
+            owed += num(c.get("owedAed"))
+    return owed
+
+
+def pot_gap(summary, profile, latest=None):
+    """Cash still needed for the pots that come before investing. The companion app's own pots when it sent them, else an emergency
+    fund (6 months of spending) and a family fund (3 months), filled from liquid cash in that order."""
+    pots = [p for p in (latest or {}).get("pots") or [] if isinstance(p, dict) and p.get("id") != "free"]
+    if pots:
+        return sum(max(0.0, num(p.get("targetAed")) - num(p.get("haveAed"))) for p in pots)
+    a = (profile or {}).get("answers") or {}
+    spend_m = num((summary.get("averages") or {}).get("spendAed"))
+    targets = [round(spend_m * 6), round(spend_m * 3) if a.get("family_risk") in FAMILY_YES else 0]
+    left, gap = num(summary.get("liquidAed")), 0.0
+    for t in targets:
+        if t <= 0:
+            continue
+        have = min(left, t)
+        left -= have
+        gap += t - have
+    return gap
