@@ -99,7 +99,7 @@ write_files:
 runcmd:
   # Replace OWNER/REPO with the public repository of the crew (for example the account name and the repository's name).
   - install -d -o crew -g crew -m 0755 /opt/crew
-  - sudo -u crew git clone https://github.com/OWNER/REPO.git /opt/crew
+  - sudo -u crew git clone https://github.com/HasnainQaiyumi/investico-crew.git /opt/crew
   - systemctl daemon-reload
   - systemctl enable --now crew-update.timer
   - systemctl enable --now crew.service

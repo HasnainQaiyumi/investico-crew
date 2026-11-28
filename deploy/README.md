@@ -31,7 +31,7 @@ Things to know:
    - Image: **Ubuntu** (22.04 or 24.04). Shape: **Ampere (VM.Standard.A1.Flex)**, up to 4 cores and 24 GB stay free.
    - Add your SSH key.
    - **Show advanced options → Initialization script**: paste `deploy/oracle/cloud-init.yaml` after changing
-     `https://github.com/OWNER/REPO.git` to this repository's address.
+     `https://github.com/HasnainQaiyumi/investico-crew.git` to this repository's address.
 3. No inbound port has to be opened: the crew only calls out.
 4. When it is up: `ssh ubuntu@<the VM's address>`, then
    ```
