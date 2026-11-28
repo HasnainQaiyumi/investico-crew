@@ -43,6 +43,16 @@ class Flat:
         return [[[self.v] * 9 for _ in range(horizon)] for _ in contexts]
 
 
+class SkewedOracle(Oracle):
+    """Right-skewed quantiles whose MEAN is the true value (the median sits well below it): it is perfect only when scored by
+    its mean, as the plain rule is."""
+    SHAPE = [10.0, 20.0, 30.0, 40.0, 50.0, 70.0, 100.0, 150.0, 300.0]
+
+    def quantiles(self, contexts, horizon):
+        m = fc._mean(fc._knots(self.SHAPE))
+        return [[[x * d[0] / m for x in self.SHAPE] for d in row] for row in super().quantiles(contexts, horizon)]
+
+
 class Broken:
     def quantiles(self, contexts, horizon):
         return [[[1.0] * 9 for _ in range(horizon - 1)] for _ in contexts]
@@ -125,6 +135,15 @@ class ExamTest(unittest.TestCase):
         self.assertFalse(bad["passed"])
         self.assertGreater(bad["ratio"], 1.0)
         self.assertEqual(bad["cover80"], 0.0)
+
+    def test_both_sides_are_scored_by_their_mean(self):
+        self.assertAlmostEqual(fc.sum_mean([[50.0] * 9] * 4), 200.0)
+        q = SkewedOracle.SHAPE
+        self.assertGreater(fc.sum_mean([q] * 7), fc.sum_quantiles([q] * 7, 4000, "m")[1])     # skewed: mean above the median
+        by = by_of(spend_rows(500, TODAY))
+        ex = fc.exam(by, SkewedOracle(by), 200)
+        self.assertLess(ex["maeModel"], 0.01)          # its mean is the truth; scored by its median it would miss every week
+        self.assertTrue(ex["passed"])
 
     def test_too_few_origins_never_pass(self):
         by = by_of(spend_rows(120, TODAY))
@@ -271,21 +290,27 @@ class PinsTest(unittest.TestCase):
 
     def test_requirements_and_workflow_pin_the_same_model(self):
         req = (ROOT / "crew/ml/requirements.txt").read_text()
-        lines = [x.strip() for x in req.splitlines() if x.strip() and not x.strip().startswith("#")]
-        self.assertTrue(lines)
-        for x in lines:
-            self.assertRegex(x, r"^[A-Za-z0-9_.\-]+==[A-Za-z0-9_.+\-]+$", x)            # exact pins only
-        names = {x.split("==")[0].lower() for x in lines}
+        trq = (ROOT / "crew/ml/requirements-torch.txt").read_text()
+        names = set()
+        for text in (req, trq):
+            for entry in re.sub(r"\\\n\s*", " ", text).splitlines():
+                entry = entry.strip()
+                if not entry or entry.startswith("#"):
+                    continue
+                self.assertRegex(entry, r"^[A-Za-z0-9_.\-]+==[A-Za-z0-9_.+\-]+(\s+--hash=sha256:[0-9a-f]{64})+$", entry)  # pin + hash
+                names.add(entry.split("==")[0].lower())
         self.assertTrue({"chronos-forecasting", "torch", "transformers", "huggingface-hub"} <= names)
-        self.assertIn("torch==", req)
-        self.assertRegex(req, r"torch==[0-9.]+\+cpu")
+        self.assertNotIn("torch==", req)                                                 # torch only from its own index
+        self.assertRegex(trq, r"torch==[0-9.]+\+cpu")
         self.assertIn(fc.REVISION, req)
         wf = (ROOT / ".github/workflows/forecast.yml").read_text()
         self.assertIn("17 2 * * *", wf)
         self.assertIn("workflow_dispatch", wf)
         self.assertIn("contents: read", wf)
         self.assertIn("timeout-minutes: 30", wf)
-        self.assertIn("https://download.pytorch.org/whl/cpu", wf)
+        self.assertIn("requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu", wf)
+        self.assertNotIn("--extra-index-url", wf)
+        self.assertEqual(wf.count("--require-hashes"), 2)
         self.assertIn(fc.REVISION, wf)                                                   # the weights cache is keyed by it
         self.assertRegex(wf, r"path: ~/\.cache/huggingface/hub/models--amazon--chronos-bolt-small")
         self.assertNotIn("upload-artifact", wf)

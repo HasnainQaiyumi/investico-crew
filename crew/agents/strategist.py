@@ -14,8 +14,9 @@ The plans (every plan pays each card's interest first, so no balance grows; 'to 
 Cash above a plan's cushion at the start is used like a month's spare money.
 
 Work optional: what he owns (invested + cash) minus card debt reaches 25 times a year of spending (the companion app's yardstick).
-Breach: in the first 10 years, a month ends with no cash while a card still owes money, in an emergency month, or because it could
-not be paid without borrowing. Score: the median months to work optional among the plans whose breach chance is at most 5%, ties
+Breach (running short of cash): in the first 10 years, something had to be borrowed: a month (an emergency month included) that
+the month's saving and his cash together could not pay. Having no cash while a card owes, or an emergency the month's saving pays,
+is not a breach. Score: the median months to work optional among the plans whose breach chance is at most 5%, ties
 broken by the smaller 90th percentile; when no plan is that safe, the one with the lowest breach chance (and it says so).
 
 The futures accumulate across runs (batches of BATCH), up to 1,000,000 simulated futures in all (futures x plans), and start again
@@ -40,7 +41,7 @@ AFF_AMOUNTS = (5000, 10000, 25000, 50000, 100000)
 AFF_PATHS = 2000
 BREACH_MAX = 0.05
 SHARES, CUSHIONS = (0, 25, 50, 75, 100), (0, 1, 3, 6)
-MODEL = "s1"
+MODEL = "s2"                      # part of the hash: a change to the model starts the futures again
 NEVER = sim.MAX_MONTHS + 1
 
 
@@ -288,11 +289,14 @@ def method_of(inp, market):
         "market: " + market.method(),
         "spending: " + ("each month drawn from your own month-to-month pattern (%d months)" % len(inp["ratios"])
                         if inp.get("ratios") else "your average month every month (not enough complete months yet)"),
-        "cards: " + ("growing at what each cost you over the last 12 months until paid, interest always paid first"
-                     if inp["debts"] else "none costing interest"),
+        "cards: " + ("growing at what each cost you over the last 12 months until paid, interest always paid first; "
+                     "anything borrowed goes on the costliest card" if inp["debts"] else
+                     "none costing interest, so anything borrowed is counted interest-free (no rate is invented), which makes "
+                     "months later for a spend beyond your cash a lower bound"),
         "emergencies: a %d%% chance each month of one extra month of spending" % round(sim.SHOCK_P * 100),
         "every plan sees the same futures; work optional = invested + cash - card debt reaches 25 x a year of spending; "
-        "breach = no cash left while a card owes, in an emergency, or a month not covered, in the first 10 years",
+        "ran short of cash = in the first 10 years, a month (emergencies included) that saving and cash could not pay without "
+        "borrowing, or a one-off spend bigger than your cash",
         "simulated from history, not a promise"])
 
 

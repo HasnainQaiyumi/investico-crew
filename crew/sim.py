@@ -15,7 +15,9 @@ His money, in real terms (income keeps up with inflation, so the plan is in toda
   (crew.series.spend_ratios, drawn at random), so s moves by what that month cost above or below his average;
 * card debt (per card, costliest first) grows each month by its own observed cost ratio over the last 12 months / 12 until paid;
 * in the strategist's futures, each month has a 3% chance (SHOCK_P) of an emergency costing one extra month of spending;
-* a month he cannot cover from cash goes on the costliest card (the borrowed amount then costs that card's rate).
+* a month he cannot cover from cash goes on the costliest card (the borrowed amount then costs that card's rate and is paid first);
+  with no card that costs interest there is no rate to use (none is invented), so such borrowing is counted interest-free, and
+  `method` says so: months later for a spend beyond his cash are then a lower bound. Every borrowing is counted as a breach.
 
 A plan decides where each month's money goes: every card's interest first (so no balance grows), then `share` of what is left on
 top to the cards (costliest first), then the cash cushion up to its target, then the rest is invested (or kept in cash). A plan with
@@ -164,22 +166,24 @@ def walk(f, w, p, oneoff=0.0, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS
     """One future under one plan. Returns (months until work optional or None, breached, months until the cards were clear or None).
 
     Work optional: what he owns (the invested pot, plus cash when the plan counts it) minus card debt reaches the target.
-    Breached (in the first `breach_months`): a month ended with under 1 AED of cash while a card still owed money, in an emergency
-    month, or because a month could not be paid without borrowing."""
+    Breached (in the first `breach_months`): he ran short of cash, i.e. something had to be borrowed: a month (an emergency month
+    included) that his saving and his cash together could not pay, or a one-off spend now bigger than his cash. Having no cash
+    while a card still owes, or an emergency that the month's saving pays, is not a breach."""
     gs, gc, gd, rs, sh = f.gs, f.gc, f.gd, f.rs, f.sh
     L = len(gs)
     S, s, target = w.S, w.s, w.target
     share, cushion, invest, count, whole = p.share, p.cushion, p.invest, p.count_cash, p.whole
-    owed = [o for o, _r in w.debts] + [0.0]          # the last slot is borrowing for a month he could not cover
-    grow = [1.0 + r for _o, r in w.debts] + [1.0 + w.borrow]
+    owed = [o for o, _r in w.debts] or [0.0]         # borrowing joins the costliest card (slot 0), so it is paid first
+    grow = [1.0 + r for _o, r in w.debts] or [1.0 + w.borrow]
     n = len(owed)
     V, C = w.V0, w.C0 - oneoff
+    breached = False
     if C < 0:
         owed[0] += -C
         C = 0.0
+        breached = breach_months > 0
     D = sum(owed)
     clear = None
-    breached = False
 
     def pay(amount):
         left = amount
@@ -238,7 +242,7 @@ def walk(f, w, p, oneoff=0.0, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS
         if x < 0:
             C += x
             if C < 0:
-                owed[n - 1] += -C
+                owed[0] += -C
                 D += -C
                 C = 0.0
                 uncovered = True
@@ -254,7 +258,7 @@ def walk(f, w, p, oneoff=0.0, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS
                 V += x
             else:
                 C += x
-        if not breached and t < breach_months and C < 1.0 and (D > 0 or shock or uncovered):
+        if uncovered and not breached and t < breach_months:
             breached = True
         if V - D + (C if count else 0.0) >= target:
             return t + 1, breached, clear

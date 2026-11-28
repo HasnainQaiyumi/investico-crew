@@ -44,9 +44,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install (exact pins, CPU-only torch)
+      - name: Install (exact pins checked by hash; torch alone from the CPU index, the rest only from PyPI)
         if: steps.gate.outputs.go == 'yes'
-        run: python -m pip install --no-cache-dir --quiet -r crew/ml/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+        run: |
+          python -m pip install --no-cache-dir --quiet --require-hashes --no-deps --only-binary=:all: \
+            -r crew/ml/requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir --quiet --require-hashes --no-deps --only-binary=:all: -r crew/ml/requirements.txt
+          python -m pip check
 
       - name: Model weights cache (keyed by the pinned revision)
         if: steps.gate.outputs.go == 'yes'

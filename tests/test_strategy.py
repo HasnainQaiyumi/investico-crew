@@ -94,7 +94,11 @@ class EngineTest(unittest.TestCase):
     def test_breach_rules(self):
         m = sim.Market(None, vol=0.0)
         w = sim.World(0, 0, 6000, 3000, 10**9, [(1000, 0.01)])
-        self.assertTrue(sim.walk(sim.future(m, w, random.Random(1)), w, sim.Plan("n", "", 0, 0))[1])     # no cash while a card owes
+        self.assertFalse(sim.walk(sim.future(m, w, random.Random(1)), w, sim.Plan("n", "", 0, 0))[1])    # no cash, a card, all paid
+        w = sim.World(0, 0, 6000, 9000, 10**9, [(4000, 0.0125)], shock_p=0.5)
+        self.assertFalse(sim.walk(sim.future(m, w, random.Random(1)), w, sim.Plan("e", "", 0, 0))[1])    # saving pays emergencies
+        w = sim.World(0, 1000, 6000, 3000, 10**9, [])
+        self.assertTrue(sim.walk(sim.future(m, w, random.Random(1)), w, sim.Plan("o", "", 1, 0), oneoff=5000)[1])  # spend > cash
         w = sim.World(0, 30000, 6000, 3000, 10**9, [], shock_p=0.0)
         self.assertFalse(sim.walk(sim.future(m, w, random.Random(1)), w, sim.Plan("c", "", 1, 18000))[1])
         w = sim.World(0, 0, 6000, 3000, 10**9, [], shock_p=0.5)
@@ -151,7 +155,7 @@ class StrategistTest(unittest.TestCase):
         safe = [c for c in rep["compare"] if c["breach"] <= strategist.BREACH_MAX]
         if safe:
             self.assertLessEqual(best["breach"], strategist.BREACH_MAX)
-        self.assertNotEqual(best["id"], "all_in")                      # no cushion while a card owes is always a breach
+        self.assertNotEqual(best["id"], "all_in")          # no cushion: an emergency bigger than a month's saving must be borrowed
         ids = [c["id"] for c in rep["compare"]]
         self.assertIn("now", ids)
         self.assertIn("all_in", ids)
@@ -210,6 +214,8 @@ class FreedomEngineTest(unittest.TestCase):
             st.put(sim.RETURNS, returns_doc())
             self.assertEqual(freedom.run(ctx_for(st, "freedom", budget=1))["code"], "reset")     # a new market starts again
             self.assertIn("stationary block bootstrap", st.get(freedom.OUT)["method"])
+            self.assertIn("real monthly US stock returns", st.get(freedom.OUT)["assumption"])   # no 5%/15% claim beside it
+            self.assertNotIn("15% yearly swings", st.get(freedom.OUT)["assumption"])
 
     def test_card_cost_and_spending_swings_enter_the_inputs(self):
         inp, _ = freedom.plan_inputs(summary(), PROFILE, NOW)

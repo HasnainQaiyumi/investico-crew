@@ -38,7 +38,7 @@ OUT, STATE = "crew/freedom/latest.json", "crew/freedom/state.json"
 SIM_RETURN, SIM_VOL = 0.05, 0.15
 MAX_MONTHS = 540              # 45 years, the app's SIM_YEARS; a path still short of the target then counts as 'never'
 CHUNK, CAP = 2000, 1_000_000
-MODEL = "v3"                  # part of the hash: a change to the model starts the histogram again
+MODEL = "v4"                  # part of the hash: a change to the model starts the histogram again
 
 
 def sig(x, n=3):
@@ -176,9 +176,18 @@ def report(state, inp, now, market=None):
     return {"at": iso(now), "paths": state["paths"], "inputsHash": state["inputsHash"], "months": q, "reached": reached,
             "age": ages, "se": se,
             "needs": None, "targetAed": inp["target"], "monthlyInvestAed": inp["saving"],
-            "assumption": "%d%% a year after inflation on average, %d%% yearly swings, monthly; card debt and cash pots first"
-                          % (round(SIM_RETURN * 100), round(SIM_VOL * 100)),
+            "assumption": assumption_of(market),
             "method": method_of(inp, market)}
+
+
+def assumption_of(market):
+    """One line on the market the run used: the stated lognormal assumption, or the real history it redrew."""
+    m = market or sim.Market()
+    if m.kind == "bootstrap":
+        return ("real monthly US stock returns after inflation from %s to %s, redrawn in blocks of about %d months; card debt "
+                "and cash pots first" % (m.span[0], m.span[1], sim.MEAN_BLOCK))
+    return ("%d%% a year after inflation on average, %d%% yearly swings, monthly; card debt and cash pots first"
+            % (round(m.ret * 100), round(m.vol * 100)))
 
 
 def method_of(inp, market):

@@ -14,7 +14,8 @@ python3 -m crew status [--local DIR]
 python3 -m unittest discover -s tests -v
 
 # the learned spending forecaster, a separate job with its own packages (crew/ml/requirements.txt):
-pip install -r crew/ml/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+pip install --require-hashes --no-deps -r crew/ml/requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
+pip install --require-hashes --no-deps -r crew/ml/requirements.txt
 python3 -m crew.ml fetch                       # the pinned model into the Hugging Face cache, checked by hash
 python3 -m crew.ml forecast [--local DIR]       # exam, forecast, write, under the lease
 ```
@@ -125,8 +126,9 @@ investing: 0, 1, 3, 6 months of spending) with the rest invested, plus 'cards fi
 invest' (the app's order), 'what you do now' (nothing extra on the cards, everything kept in cash) and 'invest everything, ignore
 the cards'. Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
 month's spare money. In its futures each month has a 3% chance of an emergency costing an extra month of spending. Work optional:
-invested + cash - card debt reaches 25 x a year of spending. Breach: in the first 10 years, a month ends with no cash while a card
-still owes, in an emergency month, or because it could not be paid without borrowing. Score: the median months to work optional
+invested + cash - card debt reaches 25 x a year of spending. Breach (ran short of cash): in the first 10 years, something had to be
+borrowed: a month (emergencies included) that saving and cash could not pay, or a one-off spend bigger than his cash; no cash while
+a card owes, or an emergency the month's saving pays, is not a breach. Score: the median months to work optional
 among plans with a breach chance of 5% or less; ties go to the smaller 90th percentile, then the smaller mean. The futures
 accumulate across runs until 1,000,000 simulated futures (futures x plans) and start again when the inputs change. Affordability
 re-runs the best plan on 2,000 common futures with a one-off spend now. The steps are plain sentences built from these numbers.
@@ -150,12 +152,14 @@ baseline's numbers are published as 'weekday average' and `note` says why.
 and the same exam, with a pretrained neural forecaster: Amazon Chronos-Bolt small (47,718,016 parameters, Apache-2.0), pinned to
 Hugging Face revision `772f3d25d38aec6d914c8949dab4462e2d46f5d8` (2025-11-21) and checked by hash before it is loaded
 (`model.safetensors` sha256, `config.json` git blob), with `chronos-forecasting` 2.3.2 and the CPU-only torch 2.14.1 (every
-package pinned exactly in `crew/ml/requirements.txt`). It is not retrained: it reads up to three years of his settled days
+package pinned exactly and by sha256 in `crew/ml/requirements.txt` and `requirements-torch.txt`, installed with
+`--require-hashes`, torch alone from the PyTorch CPU index and the rest only from PyPI). It is not retrained: it reads up to three years of his settled days
 (`crew/history/daily.json` with the summary's days on top; the summary alone when there is no history) and gives the 10%...90%
 quantiles of each day ahead.
 - *Exam*: the tick agent's rolling-origin backtest, on the same origins (7 days apart, at least 8 weeks before each), each origin
-  seeing only the days before it; the model's 7-day total (the middle of its futures) and the plain rule's (the same weekday
-  average of the last 8 weeks, the tick agent's own function) are scored by mean absolute error. Published with `model`
+  seeing only the days before it; the model's 7-day total (the mean of its daily quantile distributions, summed) and the plain
+  rule's (the same weekday average of the last 8 weeks, the tick agent's own function) are scored by mean absolute error, both by
+  their mean so a median cannot get a head start on skewed spending. Published with `model`
   "chronos-bolt-small" and `shown` true only with 30+ origins and a smaller error; otherwise the plain rule's numbers go out with
   `model` "weekday average", `shown` false and a `note` saying why. A forecast that has not passed is never shown.
 - *Totals*: Chronos-Bolt gives quantiles, not sample paths, and quantiles do not add up. Each total (the rest of the month,

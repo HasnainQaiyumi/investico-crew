@@ -4,7 +4,7 @@
   forecast  the spending forecaster: exam, forecast, write crew/forecast/latest.json, under the crew's lease   [--local DIR]
 
 The store is Turso when INVESTICO_TURSO_URL and INVESTICO_TURSO_TOKEN are set, or a folder of JSON files with --local DIR. Without
-either `forecast` says so in one line and exits 0. Needs the packages in crew/ml/requirements.txt (the main tick does not).
+either `forecast` says so in one line and exits 0. Needs the packages in crew/ml/requirements.txt and requirements-torch.txt (the main tick does not).
 """
 import argparse
 import sys

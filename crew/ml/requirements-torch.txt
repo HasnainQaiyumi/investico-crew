@@ -1,0 +1,3 @@
+# torch alone, the CPU-only wheel from https://download.pytorch.org/whl/cpu (see crew/ml/requirements.txt for the rest).
+torch==2.14.1+cpu \
+    --hash=sha256:5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f

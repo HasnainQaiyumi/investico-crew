@@ -9,7 +9,9 @@ What it does, once a day:
 2. sits the model and the plain rule through the same exam as the tick's forecast agent: a rolling-origin backtest on his own
    settled days, origins 7 days apart (no two tests share a day), each forecasting the total of the next 7 days from the days
    before the origin only; the typical miss is the mean absolute error (MAE) of those 7-day totals. The plain rule is the same
-   weekday average of the last 8 weeks (`crew.agents.forecast.naive_pool`, the tick's own baseline);
+   weekday average of the last 8 weeks (`crew.agents.forecast.naive_pool`, the tick's own baseline). Both sides are scored by the
+   same kind of point, their mean 7-day total (the model's is the sum of each day's mean from its quantiles), so neither gets the
+   head start a median has on skewed spending;
 3. publishes the model's numbers (`shown` true, `model` "chronos-bolt-small") only with 30+ origins and a smaller typical miss
    than the plain rule. Otherwise the plain rule's numbers go out with `model` "weekday average" and `shown` false, and `note`
    says why. A forecast that has not passed is never shown;
@@ -74,6 +76,16 @@ def _inv(ys, u):
     i = min(len(KX) - 2, int(u * 10))
     t = (u - KX[i]) / (KX[i + 1] - KX[i])
     return ys[i] + t * (ys[i + 1] - ys[i])
+
+
+def _mean(ys):
+    """The mean of a day drawn from its knots: the area under the piecewise-linear inverse CDF (exact, no draws)."""
+    return sum((ys[i] + ys[i + 1]) / 2 * (KX[i + 1] - KX[i]) for i in range(len(KX) - 1))
+
+
+def sum_mean(day_qs):
+    """The expected total over the days (the sum of each day's mean): the model's point forecast in the exam."""
+    return sum(_mean(_knots(q)) for q in day_qs)
 
 
 def sum_quantiles(day_qs, paths, seed):
@@ -142,9 +154,9 @@ def exam(by, model, paths=EXAM_PATHS):
     for o, q in zip(origins, qs):
         target = [o + timedelta(days=i) for i in range(HORIZON)]
         actual = sum(by[d] for d in target)
-        lo, mid, hi = sum_quantiles(q, paths, "exam:%s" % o.isoformat())
+        lo, _mid, hi = sum_quantiles(q, paths, "exam:%s" % o.isoformat())
         nl, _nm, nh = base.rest_of_month(by, o, target, False, paths, "exam-naive:%s" % o.isoformat())
-        em.append(abs(mid - actual))
+        em.append(abs(sum_mean(q) - actual))           # both sides scored by their mean, as the tick agent scores the rule
         en.append(abs(naive_total(by, o, target) - actual))
         cm += lo <= actual <= hi
         cn += nl <= actual <= nh
@@ -179,7 +191,8 @@ def method(shown, ex=None):
                 "of your settled days. It gives quantiles, not sample paths, so each total is %s futures in which every day is drawn "
                 "from its own quantiles independently (linear between them, straight-line tails, never below zero); days that move "
                 "together would make the real range wider, and exam.cover80 says how often the 10-90%% range held on your past "
-                "weeks." % ("{:,}".format(PARAMETERS), REVISION[:12], "{:,}".format(PATHS))) + held
+                "weeks. In the exam both it and the weekday average are scored by their mean 7-day total."
+                % ("{:,}".format(PARAMETERS), REVISION[:12], "{:,}".format(PATHS))) + held
     return ("The plain rule: each day ahead drawn from the same weekday in your last 8 weeks (%s futures). The learned model "
             "(Chronos-Bolt small) was examined on the same weeks and is not shown." % "{:,}".format(PATHS))
 
