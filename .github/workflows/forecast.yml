@@ -19,6 +19,8 @@ concurrency:
 jobs:
   forecast:
     runs-on: ubuntu-latest
+    env:
+      HF_HOME: ${{ github.workspace }}/.hf     # one explicit place for the weights, so the cache below holds exactly them
     timeout-minutes: 30
     steps:
       - name: Secrets
@@ -56,8 +58,8 @@ jobs:
         if: steps.gate.outputs.go == 'yes'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684   # v4.2.3
         with:
-          path: ~/.cache/huggingface/hub/models--amazon--chronos-bolt-small
-          key: hf-chronos-bolt-small-772f3d25d38aec6d914c8949dab4462e2d46f5d8
+          path: .hf/hub
+          key: hf2-chronos-bolt-small-772f3d25d38aec6d914c8949dab4462e2d46f5d8
 
       - name: Fetch and check the model (no secrets in this step)
         if: steps.gate.outputs.go == 'yes'
