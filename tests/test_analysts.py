@@ -322,7 +322,7 @@ class ConductorAnalystsTest(unittest.TestCase):
             {"name": "delivery", "day": (TODAY - timedelta(days=30)).isoformat(), "before": 10.0, "after": 30.0, "prob": 0.9},
             {"name": "spend", "day": (TODAY - timedelta(days=400)).isoformat(), "before": 100.0, "after": 200.0, "prob": 0.9}]})
         p = self.plan()
-        self.assertEqual(p["focus"]["kind"], "plan")
+        self.assertEqual(p["focus"]["kind"], "order")
         self.assertIn("1,000 AED a month", p["focus"]["line"])
         self.assertIn("23 plans", p["focus"]["why"])
         self.assertEqual([n["kind"] for n in p["next"]], ["shift"])           # the old shift is left out
@@ -333,7 +333,7 @@ class ConductorAnalystsTest(unittest.TestCase):
         p = self.plan()
         self.assertEqual(p["focus"]["kind"], "runway")
         self.assertIn("6 of 10", p["focus"]["line"])
-        self.assertIn("plan", [n["kind"] for n in p["next"]])
+        self.assertIn("order", [n["kind"] for n in p["next"]])
         self.st.put(conductor.RUNWAY, {"at": NOW.isoformat(), "pShort": 0.3, "payday": "2026-04-10", "needs": None})
         r = {x["kind"]: x for x in conductor.analyst_signals(self.st, NOW)}
         self.assertEqual(r["runway"]["level"], "watch")

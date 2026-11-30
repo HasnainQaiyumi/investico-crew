@@ -94,7 +94,8 @@ def policies(inp):
                         cushion=sim.INF, invest=False))
     out.append(sim.Plan("all_in", "Invest everything, ignore the cards (their interest still paid)", share=0.0, cushion=0.0))
     if inp.get("yours") is not None:
-        out.append(sim.Plan("yours", "Your plan: invest %s every month from now, pay the cards only their interest" % aed(inp["yours"]),
+        what = ("invest %s every month from now" % aed(inp["yours"])) if inp["yours"] > 0 else "invest nothing, keep what you save in cash"
+        out.append(sim.Plan("yours", "Your plan: %s, pay the cards only their interest" % what,
                             share=0.0, cushion=sim.INF, invest=True, excess=False, fixed=inp["yours"]))
     return out
 
@@ -228,7 +229,7 @@ def _months(m):
     return "about %d months" % m if m < 24 else "about %s years" % ("%.1f" % (m / 12)).rstrip("0").rstrip(".")
 
 
-def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe, sooner=None):
+def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe, sooner=None, yours=None):
     S = w.S
     many = len(w.debts) > 1
     out = []
@@ -270,7 +271,7 @@ def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe, sooner=None)
             rest += " once the cards are clear"
         out.append(rest + ".")
     if sooner and p.id != "yours":
-        what = "your own plan (investing first while the cards charge interest)" if w.debts else "your own plan"
+        what = "your own plan (investing first while the cards charge interest)" if w.debts and (yours or 0) > 0 else "your own plan"
         out.append(("%s sooner than %s, in the middle future." % (_months(sooner).capitalize(), what)) if sooner > 0 else
                    "%s later than your own plan in the middle future, but it runs short of cash less often." % _months(-sooner).capitalize())
     mid = q.get("p50")
@@ -296,7 +297,8 @@ def report(state, inp, now, market, aff):
         y = yours[1]["p50"] if yours else None
         return None if y is None or mid is None else y - mid
     sooner = vs_yours(q["p50"])
-    best = {"id": p.id, "name": p.name, "steps": steps_of(p, w, split, clear_m, q, reached, breach, state["paths"], safe, sooner),
+    best = {"id": p.id, "name": p.name, "steps": steps_of(p, w, split, clear_m, q, reached, breach, state["paths"], safe, sooner,
+                                                     inp.get("yours")),
             "monthlyAed": split, "cardsClearMonths": clear_m, "months": q, "reached": reached, "breach": breach,
             "soonerThanYours": sooner}
     seen, compare = set(), []

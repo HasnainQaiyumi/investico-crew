@@ -14,10 +14,14 @@ and the board skips a non-urgent post of the focus's kind while one is already l
 
 Three analysts are read from their own files (each only while fresh, FRESH_H): the runway (kind 'runway': a 20% or higher chance
 the cash runs out before pay day is watch, 50% or higher urgent), the shifts (kind 'shift': a change in the last SHIFT_DAYS days,
-watch when the level went up, note when it went down; money at stake = the extra a day x 365) and the strategist (kind 'plan',
+watch when the level went up, note when it went down; money at stake = the extra a day x 365) and the strategist (kind 'order',
 level note, its first step). The checker's `flags` join too (kinds 'plan_invest' and 'plan_spend', watch: planned investing that
-did not happen while the cards owe, or a month 25%+ over his spending plan), the same items it posts on the board. When nothing is urgent, the strategist's first step is the focus and the top item moves to the next
-steps: the plan to work optional is the thing to do when nothing is on fire.
+does not show in his invested total while the cards owe, or a month 25%+ over his spending plan), the same items it posts on the
+board. The app's own plan check (triage kind 'plan', one item for all its rows) is read through its rows (money/latest.json
+`plan.rows`): each large row becomes a signal of the checker's kind for it (a spend row 'plan_spend', an invest row 'plan_invest',
+with that row's own line), so the two plan checks count as two voices on one finding; without a large row it stays its own kind
+('plan_check'). When nothing is urgent, the strategist's first step is the focus and the top item moves to the next steps: the
+plan to work optional is the thing to do when nothing is on fire.
 """
 import math
 
@@ -33,6 +37,8 @@ RUNWAY, SHIFTS, STRATEGIST = "crew/runway/latest.json", "crew/shifts/latest.json
 CHECKER = "crew/checker/latest.json"
 FRESH_H = {RUNWAY: 6, SHIFTS: 36, STRATEGIST: 12, CHECKER: 18}
 CHECKER_KINDS = ("plan_invest", "plan_spend")
+ROW_KIND = {"spend": "plan_spend", "invest": "plan_invest"}     # the app's plan-check rows -> the checker's kinds
+ORDER = "order"                                                 # the strategist's first step (never 'plan': the app uses that)
 SHORT_WATCH, SHORT_URGENT, SHIFT_DAYS = 0.2, 0.5, 60
 WHAT = {"spend": "daily spending", "delivery": "food delivery", "evening": "evening spending"}
 
@@ -70,7 +76,7 @@ def analyst_signals(store, now):
     st = store.get(STRATEGIST)
     best = (st or {}).get("best") if isinstance(st, dict) else None
     if _fresh(st, STRATEGIST, now) and isinstance(best, dict) and best.get("steps"):
-        out.append({"kind": "plan", "level": "note", "aedYear": None, "source": "strategist", "line": str(best["steps"][0]),
+        out.append({"kind": ORDER, "level": "note", "aedYear": None, "source": "strategist", "line": str(best["steps"][0]),
                     "why": "the strategist compared %d plans on %s of the same simulated futures" % (
                         int(st.get("policies") or 0), format(int(st.get("paths") or 0), ","))})
     return out
@@ -88,7 +94,25 @@ def triage_of(latest, now):
     return latest["triage"], None
 
 
-def signals(board_items, triage, extra=None):
+def plan_rows_of(latest):
+    """The app's plan-check rows (money/latest.json `plan.rows`), or []."""
+    pl = latest.get("plan") if isinstance(latest, dict) else None
+    rows = pl.get("rows") if isinstance(pl, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def knowledge_signal(t, plan_rows=()):
+    """The app's triage item as conductor signals. Its one 'plan' item becomes a signal per large row, of the checker's kind for
+    that row and with that row's line, so it agrees with the checker's item on the same finding; without one, kind 'plan_check'."""
+    base = {"level": t["level"], "aedYear": t.get("aedYear"), "source": "knowledge"}
+    if t["kind"] != "plan":
+        return [dict(base, kind=t["kind"], line=t["line"])]
+    out = [dict(base, kind=ROW_KIND[r["kind"]], line=r["line"]) for r in plan_rows
+           if r.get("large") is True and r.get("kind") in ROW_KIND and isinstance(r.get("line"), str) and r["line"]]
+    return out or [dict(base, kind="plan_check", line=t["line"])]
+
+
+def signals(board_items, triage, extra=None, plan_rows=()):
     out = []
     for i in board_items:
         out.append({"kind": i.get("kind"), "level": i.get("level"), "line": i.get("line"), "aedYear": i.get("aedYear"),
@@ -96,7 +120,7 @@ def signals(board_items, triage, extra=None):
     out += [x for x in extra or [] if isinstance(x, dict)]
     for t in triage or []:
         if isinstance(t, dict) and t.get("kind") and t.get("level") in WEIGHT and isinstance(t.get("line"), str):
-            out.append({"kind": t["kind"], "level": t["level"], "line": t["line"], "aedYear": t.get("aedYear"), "source": "knowledge"})
+            out += knowledge_signal(t, plan_rows)
     return out
 
 
@@ -141,7 +165,7 @@ def make_plan(ranked, now, skipped=None):
         return {"at": iso(now), "focus": {"kind": "calm", "line": "Nothing needs you right now.", "why": "No agent flagged anything."},
                 "next": [], "agree": 0, "sources": [], "skipped": skip}
     top = ranked[0]
-    plan = next((r for r in ranked if r["kind"] == "plan"), None)
+    plan = next((r for r in ranked if r["kind"] == ORDER), None)
     if plan is not None and top["level"] != "urgent":
         top = plan                       # nothing is on fire: the strategist's first step is the thing to do
     rest = [r for r in ranked if r is not top]
@@ -153,8 +177,9 @@ def make_plan(ranked, now, skipped=None):
 def run(ctx):
     board_mod.prune(ctx.store, ctx.now)
     items = board_mod.live(ctx.store.get(board_mod.BOARD), ctx.now)
-    triage, skipped = triage_of(ctx.store.get(inputs.LATEST), ctx.now)
-    ranked = rank(signals(items, triage, analyst_signals(ctx.store, ctx.now)))
+    latest = ctx.store.get(inputs.LATEST)
+    triage, skipped = triage_of(latest, ctx.now)
+    ranked = rank(signals(items, triage, analyst_signals(ctx.store, ctx.now), plan_rows_of(latest) if triage else ()))
     plan = make_plan(ranked, ctx.now, skipped)
     ctx.store.put(PLAN, plan)
     ctx.log("ok", signals=len(items), kinds=len(ranked), agree=plan["agree"], next=len(plan["next"]))

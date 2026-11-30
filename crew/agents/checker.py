@@ -10,9 +10,14 @@ The rows (planned, actual, gap = actual - planned, a plain line):
   one per day for 70 days): the last reading of the month before against the last of the month, each within 3 days of the month's
   end (market moves included, which the line says). Without both readings: 'not seen' (actual null);
 * transfers: money sent out (`flows[].sentOutAed`) and its share of his salary. No plan, no names;
-* cards: what the cards that charge interest owe now against the reading nearest a month ago (25 to 35 days back).
-A board item (watch) goes up when, in the last complete month, he planned to invest but nothing reached his investments while the
-cards owe money, or spending was 25% or more over the plan. The same items go to the conductor through `flags`.
+* cards: what the cards that charge interest owed at the month's end against the end of the month before (the checker's own
+  readings, each within 3 days of the end; else 'not seen'); for the month so far, now against the reading nearest a month ago
+  (25 to 35 days back).
+A board item (watch) goes up when, in the last complete month, he planned to invest, his invested total barely moved (within
+FLAT x the planned amount either way) and the cards owe money, or spending was 25% or more over the plan. The invested total
+includes market moves, so a total that fell or rose by more than that says nothing about what he put in (a falling month can hide
+real investing, a rising one its absence): no flag then, and the flag's own line says only that the total did not grow, never
+that nothing was invested. The same items go to the conductor through `flags`.
 needs: 'summary' without a summary, 'plan' without a plan (the rows are still written, with planned null, so the readings build up).
 """
 import calendar
@@ -25,11 +30,13 @@ from ..util import aed, has_num, iso, num, today_of
 OUT = "crew/checker/latest.json"
 KEEP_DAYS, EDGE_DAYS = 70, 3
 OVER = 1.25
+FLAT = 0.1                 # the invested total 'barely moved': within 10% of the planned amount either way
 MONTH_BACK = (25, 35)
 METHOD = ("spending: the tracker's own monthly figure (else your settled days); rent paid by bank transfer may count as a transfer "
           "there; invested: the change in your invested total between the checker's own readings near each month's end, market "
-          "moves included; cards: the cards that charge interest, now against about a month ago; the month so far is compared with "
-          "an even share of the month's plan")
+          "moves included, so it cannot tell what you put in from what the market did; cards: the cards that charge interest, at "
+          "each month's end (the month so far: now against about a month ago); the month so far is compared with an even share of "
+          "the month's plan")
 
 
 def month_of(d):
@@ -107,7 +114,8 @@ def _r(x):
 
 
 def rows_for(m, part, summary, rows, plan, salary, obs, today, owed_now, owed_back):
-    """Pure: the four rows for month m. `part` is the share of the month counted (1 for a complete month)."""
+    """Pure: the four rows for month m. `part` is the share of the month counted (1 for a complete month). For the month so far
+    the cards row is `owed_now` against `owed_back`; for a complete month it is the readings at its end and the month before's."""
     so_far = part < 1
     when = ("so far this month" if so_far else "in " + month_name(m))
     out = []
@@ -152,16 +160,25 @@ def rows_for(m, part, summary, rows, plan, salary, obs, today, owed_now, owed_ba
         line = "About %s left as transfers %s." % (aed(sent), when)
     out.append({"kind": "transfers", "planned": None, "actual": _r(sent), "gap": None, "line": line})
     # cards
-    if owed_now <= 0:
-        line = "No card is charging interest right now."
-    elif owed_back is None:
-        line = "Your cards that charge interest owe %s; a reading from a month ago is not kept yet." % aed(owed_now)
+    if so_far:
+        owed, before = owed_now, owed_back
     else:
-        d = owed_now - owed_back
-        line = "Your cards that charge interest owe %s, %s than a month ago." % (
-            aed(owed_now), ("%s more" % aed(d)) if d > 0.5 else ("%s less" % aed(-d)) if d < -0.5 else "no more and no less")
-    out.append({"kind": "cards", "planned": None, "actual": round(owed_now),
-                "gap": None if owed_back is None else round(owed_now - owed_back), "line": line})
+        owed, before = reading_near(obs, month_end(m), "owed"), reading_near(obs, month_end(prev_month(m)), "owed")
+    at = "at the end of " + month_name(m)
+    if owed is None:
+        line = "What your cards owed %s is not seen yet (the checker needs a reading at each month's end)." % at
+    elif owed <= 0:
+        line = "No card is charging interest right now." if so_far else "No card was charging interest %s." % at
+    elif before is None:
+        line = ("Your cards that charge interest owe %s; a reading from a month ago is not kept yet." % aed(owed) if so_far else
+                "Your cards that charge interest owed %s %s; the month before's end is not kept yet." % (aed(owed), at))
+    else:
+        d = owed - before
+        more = ("%s more" % aed(d)) if d > 0.5 else ("%s less" % aed(-d)) if d < -0.5 else "no more and no less"
+        line = ("Your cards that charge interest owe %s, %s than a month ago." % (aed(owed), more) if so_far else
+                "Your cards that charge interest owed %s %s, %s than a month before." % (aed(owed), at, more))
+    out.append({"kind": "cards", "planned": None, "actual": None if owed is None else round(owed),
+                "gap": None if owed is None or before is None else round(owed - before), "line": line})
     return out
 
 
@@ -170,11 +187,13 @@ def flags_of(m, rows, plan, owed_now, card_cost):
     by = {r["kind"]: r for r in rows}
     out = []
     inv = by.get("invest") or {}
-    if plan and plan["investAed"] > 0 and inv.get("actual") is not None and inv["actual"] <= 0 and owed_now > 0:
+    want = plan["investAed"] if plan else 0
+    if want > 0 and inv.get("actual") is not None and abs(inv["actual"]) <= FLAT * want and owed_now > 0:
         out.append({"id": "checker-invest-" + m, "kind": "plan_invest", "level": "watch", "aedYear": round(card_cost) or None,
-                    "line": "You planned to invest %s in %s, but nothing reached your investments, and your cards still owe %s. If "
-                            "that money went to the cards, it matches the strategist's order; if not, it is worth finding where it "
-                            "went." % (aed(plan["investAed"]), month_name(m), aed(owed_now))})
+                    "line": "You planned to invest %s in %s, but your invested total barely moved (market moves included), so it may "
+                            "not have gone in, and your cards still owe %s. If that money went to the cards, it matches the "
+                            "strategist's order; if not, it is worth checking where it went." % (
+                                aed(want), month_name(m), aed(owed_now))})
     sp = by.get("spend") or {}
     if sp.get("planned") and sp.get("actual") is not None and sp["actual"] >= OVER * sp["planned"]:
         out.append({"id": "checker-spend-" + m, "kind": "plan_spend", "level": "watch", "aedYear": None,

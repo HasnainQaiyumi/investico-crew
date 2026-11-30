@@ -75,9 +75,12 @@ the supervisor last.
   settled days; the plan for the month so far is an even share of the month's), `invest` (the change in `investedAed` between
   the checker's own daily readings within 3 days of each month's end, kept 70 days in its state; market moves included; without
   both readings `actual` is null and the line says 'not seen'), `transfers` (`flows[].sentOutAed` and its share of the salary;
-  no plan, no names) and `cards` (what the cards that charge interest owe now against the reading nearest a month ago). It posts
-  a watch item (kinds `plan_invest`, `plan_spend`) when, in the last complete month, he planned to invest but nothing reached his
-  investments while the cards owe money, or spent 25% or more over the plan; the same items are in the file's `flags`, which the
+  no plan, no names) and `cards` (what the cards that charge interest owed at the month's end against the month before's end, from the
+  same readings; for the month so far, now against the reading nearest a month ago). It posts
+  a watch item (kinds `plan_invest`, `plan_spend`) when, in the last complete month, he planned to invest but his invested total
+  barely moved (within 10% of the planned amount either way; it includes market moves, so a bigger rise or fall says nothing about
+  what he put in and raises no flag, and the line never says nothing was invested) while the cards owe money, or spent 25% or
+  more over the plan; the same items are in the file's `flags`, which the
   conductor scores. needs: `plan` without a plan (rows still written with `planned` null, so the readings build up), `summary`.
 - **market** (weekly, again after 6 hours when a download fails) keeps real monthly returns for the simulations, from free
   sources with no key: Yahoo's chart API (monthly adjusted close, dividends reinvested) for VFINX (an S&P 500 index fund) and VBMFX
@@ -108,8 +111,10 @@ the supervisor last.
 - **strategist** (every 60 min, up to 300 s) compares ways of splitting his spare money each month (below).
 - **conductor** (every 30 min) ranks every kind of signal on the board, in the app's triage (when it is at most 12 hours old) and
   from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
-  up, note when down; the strategist's first step, note; the checker's `flags`, watch) by level first, then by money at stake and how many independent sources
-  agree, and writes one focus. When nothing is urgent, the strategist's first step is the focus.
+  up, note when down; the strategist's first step, kind `order`, note; the checker's `flags`, watch) by level first, then by money at stake and how many independent sources
+  agree, and writes one focus. The app's own plan check (triage kind `plan`) is read through its rows: each large row counts as
+  the checker's kind for it (`plan_spend`, `plan_invest`), so both checks are two voices on one finding; with no large row it is
+  `plan_check`. When nothing is urgent, the strategist's first step (kind `order`) is the focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
   last run record names, as the daily ML job's does) or failing (3+ failures in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
 
@@ -140,7 +145,9 @@ invest' (the app's order), 'what you do now' (nothing extra on the cards, everyt
 the cards' and, when he has a monthly plan, 'yours': invest `plan.investAed` every month from the first (at most what is left
 after spending and the cards' interest), the cards get only their interest, the rest stays in cash and his cash today is left as
 it is. `soonerThanYours` = yours' median months minus that plan's (null when either never gets there), and the best plan's steps
-say 'About N months sooner than your own plan (investing first while the cards charge interest)' when it beats yours. Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
+say 'About N months sooner than your own plan (investing first while the cards charge interest)' when it beats yours (the
+part in brackets only when his plan invests something and cards owe; a plan of 0 AED a month is named 'invest nothing, keep what
+you save in cash'). Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
 month's spare money. In its futures each month has a 3% chance of an emergency costing an extra month of spending. Work optional:
 invested + cash - card debt reaches 25 x a year of spending. Breach (ran short of cash): in the first 10 years, something had to be
 borrowed: a month (emergencies included) that saving and cash could not pay, or a one-off spend bigger than his cash; no cash while
