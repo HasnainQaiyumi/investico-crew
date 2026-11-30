@@ -26,15 +26,20 @@ The futures accumulate across runs (batches of BATCH), up to 1,000,000 simulated
 when the inputs change (rounded to 3 significant figures and hashed, the market history included). Affordability: the best plan
 again on AFF_PATHS common futures with a one-off spend now (5,000 to 100,000 AED), how many months later the middle future gets
 there and how the breach chance changes. Everything is computed; it is labelled 'simulated from history, not a promise'.
+
+Scorecard (crew/strategist/scores.json, crew.scorecard; not in latest.json, whose keys are pinned by the app): every plan rests on
+what he keeps a month. Each run records, for the coming month, the saving the plans assumed (the first record for that month
+stands). Once that month is over and the tracker's monthly flows hold it, it is scored: what he kept (keptAed, else in - spending -
+sent out, else in - out) against the assumption; a hit is within a quarter of it. A month the flows never show is dropped after 4.
 """
 import hashlib
 import json
 import random
 import time
 
-from .. import inputs, series, sim
+from .. import inputs, scorecard, series, sim
 from ..runtime import Agent, register
-from ..util import aed, iso, num, today_of
+from ..util import aed, has_num, iso, num, today_of
 from .freedom import sig
 
 OUT, STATE = "crew/strategist/latest.json", "crew/strategist/state.json"
@@ -46,6 +51,7 @@ BREACH_MAX = 0.05
 SHARES, CUSHIONS = (0, 25, 50, 75, 100), (0, 1, 3, 6)
 MODEL = "s3"                      # part of the hash: a change to the model starts the futures again
 NEVER = sim.MAX_MONTHS + 1
+SCORE_TOL, GIVE_UP_MONTHS = 0.25, 4
 
 
 def plan_inputs(summary, profile, now, latest=None, rows=None, market=None):
@@ -333,6 +339,52 @@ def empty(now, needs, market):
             "affordability": [], "needs": needs}
 
 
+def _next_month(today):
+    return "%04d-%02d" % ((today.year, today.month + 1) if today.month < 12 else (today.year + 1, 1))
+
+
+def kept_of(flow):
+    """What a month's flow says he kept, or None."""
+    if has_num(flow.get("keptAed")):
+        return num(flow["keptAed"])
+    if not has_num(flow.get("inAed")):
+        return None
+    if has_num(flow.get("spendAed")):
+        return num(flow["inAed"]) - num(flow["spendAed"]) - num(flow.get("sentOutAed"))
+    if has_num(flow.get("outAed")):
+        return num(flow["inAed"]) - num(flow["outAed"])
+    return None
+
+
+def score(doc, saving, summary, today, now):
+    """Record next month's assumed saving and score the months the flows now show. Pure apart from `doc`. (scored, dropped)."""
+    if isinstance(saving, (int, float)) and saving > 0:
+        scorecard.record(doc, {"key": _next_month(today), "at": iso(now), "made": today.isoformat(), "savingAed": round(saving, 2)})
+    flows = {str(f.get("month"))[:7]: f for f in summary.get("flows") or [] if isinstance(f, dict) and f.get("month")}
+
+    def outcome(pr):
+        m = str(pr.get("key"))
+        if m >= today.isoformat()[:7]:
+            return None
+        k = kept_of(flows[m]) if m in flows else None
+        if k is None:
+            try:
+                ago = (today.year - int(m[:4])) * 12 + today.month - int(m[5:7])
+            except ValueError:
+                return scorecard.DROP
+            return scorecard.DROP if ago > GIVE_UP_MONTHS else None
+        a = pr["savingAed"]
+        return {"keptAed": round(k, 2), "hit": abs(k - a) <= SCORE_TOL * abs(a)}
+    return scorecard.settle(doc, outcome)
+
+
+def card_line(scored, n, hits):
+    if not n:
+        return "Saving assumed by the plans: nothing to score yet; a whole month has to pass with its totals in the tracker."
+    return ("Saving assumed by the plans: in %d of %d months what you kept was within a quarter of what they assumed (lately "
+            "about %s a month)." % (hits, n, aed(scored[-1]["savingAed"])))
+
+
 def run(ctx):
     summary, profile, latest = inputs.load(ctx.store)
     market = sim.load_market(ctx.store)
@@ -358,8 +410,13 @@ def run(ctx):
         st["aff"] = aff
     ctx.store.put(STATE, st)
     ctx.store.put(OUT, report(st, inp, ctx.now, market, aff["rows"]))
+    doc = scorecard.load(ctx.store, "strategist")
+    done, dropped = score(doc, inp["saving"], summary, today_of(summary, ctx.now), ctx.now)
+    scorecard.card("strategist", doc, card_line, ctx.now)
+    scorecard.save(ctx.store, "strategist", doc)
     code = "full" if full else ("reset" if reset else "ok")
-    ctx.log(code, added=added, paths=st["paths"], policies=len(pols), boot=int(market.kind == "bootstrap"))
+    ctx.log(code, added=added, paths=st["paths"], policies=len(pols), boot=int(market.kind == "bootstrap"), scored=done,
+            dropped=dropped)
     return {"code": code}
 
 

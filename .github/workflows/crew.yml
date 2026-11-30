@@ -5,10 +5,16 @@ name: crew
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"     # off the busy :00/:15/:30/:45 minutes, where GitHub drops the most scheduled runs
+  repository_dispatch:
+    types: [money-changed]           # the tracker, after new transactions (at most once every 10 minutes): run the money agents now
   workflow_dispatch:
     inputs:
       force:
-        description: "Run this agent now, due or not (history, market, watcher, habits, freedom, shifts, forecast, runway, strategist, goals, invest, conductor, supervisor); empty for none"
+        description: "Run this agent now, due or not (history, market, watcher, habits, freedom, shifts, forecast, runway, strategist, goals, invest, conductor, coach, supervisor); empty for none"
+        required: false
+        default: ""
+      early:
+        description: "'money' runs the money agents now (history, watcher, checker, habits, runway, conductor, coach); empty for none"
         required: false
         default: ""
 
@@ -16,7 +22,7 @@ permissions:
   contents: read           # the tick only reads; the keepalive job below gets write access on its own
 
 concurrency:
-  group: crew
+  group: crew                # scheduled, dispatched and manual runs queue behind each other; the lease guards the other hosts
   cancel-in-progress: false
 
 jobs:
@@ -42,16 +48,16 @@ jobs:
           MONEY_SUMMARY_URL: ${{ secrets.MONEY_SUMMARY_URL }}
           MONEY_AGENT_TOKEN: ${{ secrets.MONEY_AGENT_TOKEN }}
           FORCE: ${{ github.event.inputs.force }}
+          EARLY: ${{ github.event_name == 'repository_dispatch' && 'money' || github.event.inputs.early }}
         run: |
           if [ -z "$INVESTICO_TURSO_URL" ] || [ -z "$INVESTICO_TURSO_TOKEN" ]; then
             echo "crew: the Turso secrets are not set in this repository; nothing to do"
             exit 0
           fi
-          if [ -n "$FORCE" ]; then
-            python -m crew tick --host github --budget 900 --force "$FORCE"
-          else
-            python -m crew tick --host github --budget 900
-          fi
+          set -- --host github --budget 900
+          if [ -n "$FORCE" ]; then set -- "$@" --force "$FORCE"; fi
+          if [ "$EARLY" = "money" ]; then set -- "$@" --early money; fi
+          python -m crew tick "$@"
 
   keepalive:
     # Once a month, so GitHub keeps the schedule on. A separate job: it has write access, but no database secrets and runs no

@@ -17,6 +17,25 @@ together; the work is never done twice.
    The `forecast` workflow (the learned spending forecaster) runs once a day at 02:17 UTC with the same two database secrets;
    it installs its own packages (CPU-only torch, a few minutes of a public runner) and caches only the model weights.
 
+4. Optional, **run the money agents as soon as new transactions arrive** (instead of waiting up to an hour). The tracker does
+   this by itself when it has two settings in its own Vercel project (Settings → Environment Variables): `CREW_REPO` (this
+   repository, `owner/name`) and `CREW_DISPATCH_TOKEN`. Without them nothing happens and the schedule carries on as before. It
+   calls GitHub at most once every 10 minutes, after new rows (an SMS or a sync that added transactions). Make the token:
+   - GitHub → your picture → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   - Name it `crew dispatch`, an expiry of a year (put a reminder in your calendar), **Repository access: Only select repositories**
+     → this repository only.
+   - **Repository permissions → Actions: Read and write**. Nothing else (Metadata: read-only is added by GitHub on its own).
+   - Copy it once into the tracker's `CREW_DISPATCH_TOKEN`, then redeploy the tracker.
+   With that token the tracker must start the run through the workflow endpoint:
+   `POST https://api.github.com/repos/<owner>/<name>/actions/workflows/crew.yml/dispatches` with
+   `{"ref": "main", "inputs": {"early": "money"}}`. The workflow also accepts a `repository_dispatch` of type `money-changed`
+   (`POST /repos/<owner>/<name>/dispatches`), and both do the same, but GitHub lets a fine-grained token call that one only with
+   **Contents: Read and write**, which can also push code to this repository, and code on `main` runs with the database
+   secrets. So do not give the dispatch token Contents write; use the workflow endpoint with Actions only. (An Actions token can
+   start, cancel and re-run this repository's workflows and read their public logs; it cannot change the code or read the
+   secrets.) Each run takes its turn behind the others (one `crew` run at a time), and the lease keeps it from doubling a tick
+   on Oracle.
+
 Things to know:
 - **The logs are public.** The crew prints only agent names, durations, counts and short codes. Never add a `print` of
   anything read from the database.
@@ -42,7 +61,11 @@ Things to know:
    sudo systemctl restart crew
    sudo journalctl -u crew -n 50    # see it tick
    ```
-5. Every 10 minutes `crew-update.timer` pulls the newest code from the repository and restarts the crew only when something
+5. `python -m crew forever` also looks at the money summary's version in the database once a minute while it waits (one small
+   read). When the tracker or Knowledge saved a new summary, it wakes and runs the money agents (history, watcher, checker,
+   habits, runway, conductor, coach) at once, under the same lease as every tick. Nothing to set up: it is on by default, and
+   `journalctl -u crew` shows `crew forever money_changed` when it happens (never what changed).
+6. Every 10 minutes `crew-update.timer` pulls the newest code from the repository and restarts the crew only when something
    changed. Security updates install themselves (unattended-upgrades).
 
 ## If this repository were taken over

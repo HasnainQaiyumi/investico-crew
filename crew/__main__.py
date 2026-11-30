@@ -1,6 +1,7 @@
 """python -m crew tick | forever | status
 
   tick     run whatever is due once, under the lease   [--budget 600] [--host github|oracle|vercel|local] [--local DIR] [--force AGENT]
+                                                         [--early money]  (also run the money agents now: new transactions arrived)
   forever  tick, sleep until the next agent is due, repeat   [--host oracle] [--budget 600] [--local DIR]
   status   what the crew did, in counts only             [--local DIR]
 
@@ -71,6 +72,10 @@ def status(store, out=None):
     iv = doc("crew/invest/latest.json")
     say("invest", "buys=%d" % len(iv.get("buys") or []), "held=%d" % int(bool(iv.get("holdingsSeen"))),
         "needs=" + runtime.safe_code({"cards": "debt"}.get(iv.get("needs"), iv.get("needs")) or "none"), out=out)
+    co = doc("crew/coach/latest.json")
+    say("coach", "nudge=%d" % int(bool(co.get("nudge"))), "tries=%d" % sum(int((a or {}).get("tries") or 0) for a in co.get("arms") or []
+                                                                       if isinstance(a, dict)),
+        "scores=%d" % len(co.get("scorecards") or []), out=out)
     fc = doc("crew/forecast/latest.json")
     say("forecast", "origins=%d" % int((fc.get("exam") or {}).get("n") or 0), "shown=%d" % int(bool(fc.get("shown"))), out=out)
 
@@ -82,6 +87,7 @@ def main(argv=None):
     ap.add_argument("--host", choices=list(runtime.HOSTS), default="local")
     ap.add_argument("--local", default=None, help="a folder of JSON files instead of Turso")
     ap.add_argument("--force", default=None, help="run this agent now, due or not")
+    ap.add_argument("--early", default=None, choices=["money"], help="money: run the money agents now (new transactions arrived)")
     args = ap.parse_args(argv)
     if args.force and args.force not in {a.id for a in runtime.agents()}:
         say("unknown_agent")
@@ -96,7 +102,8 @@ def main(argv=None):
         if st is None:
             return 0
         if args.cmd == "tick":
-            runtime.tick(st, args.host, max(10, args.budget), force=args.force)
+            force = set(runtime.MONEY_EARLY if args.early == "money" else ()) | ({args.force} if args.force else set())
+            runtime.tick(st, args.host, max(10, args.budget), force=force or None)
         else:
             status(st)
         return 0

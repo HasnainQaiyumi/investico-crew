@@ -8,7 +8,7 @@ Python 3.11+, standard library only: no packages to install for the crew itself.
 has its own pinned packages and its own workflow. MIT licence.
 
 ```
-python3 -m crew tick [--budget 600] [--host github|oracle|vercel|local] [--local DIR] [--force AGENT]
+python3 -m crew tick [--budget 600] [--host github|oracle|vercel|local] [--local DIR] [--force AGENT] [--early money]
 python3 -m crew forever [--host oracle]
 python3 -m crew status [--local DIR]
 python3 -m unittest discover -s tests -v
@@ -34,7 +34,8 @@ finance tracker: averages, days, cards, categories, freshness...), `money/latest
 Income comes from, in this order: the tracker's salary, a salary it detected, the plan's `salaryAed`, the Setup salary, then the
 flows. Planned spending a month = `rentAed` + `dailyAed` x 30.4 + `otherAed`. The watcher may also refresh
 `money/summary.json` itself (same shape, only when newer). The investing agent also reads `invest/holdings.json` when Knowledge
-writes one (a read-only IBKR snapshot, `[{symbol, units, valueUsd}]`).
+writes one (a read-only IBKR snapshot, `[{symbol, units, valueUsd}]`), and the coach reads `coach/feedback.json`
+(`{items: [{id, did, at}]}`, his 'Did it' / 'Not this time' taps on the week's nudge, newest 100, written by Knowledge).
 
 It **writes** only under `crew/`:
 
@@ -57,6 +58,9 @@ It **writes** only under `crew/`:
 | `crew/shifts/latest.json` | shifts | `{at, series: [{name, day, before, after, prob}]}`: lasting changes in his daily spending, delivery, evenings |
 | `crew/forecast/latest.json` | forecast, or the ML job | `{at, by, month, model, revision, monthEnd, rest, exam: {n, maeModel, maeNaive, passed}, shown}`: this month's total (`by` "ml" or "tick") |
 | `crew/forecast/ml.json` | the ML job | its last run (at, ok, code, ms, fails in a row) |
+| `crew/coach/latest.json` | coach | this week's nudge, how each wording has done, every agent's scorecard, the last 30 nudges and their measured effect (see below) |
+| `crew/<agent>/scores.json` | runway, forecast, habits, strategist | each agent's own predictions with their time, scored later against what was recorded (see Scorecards) |
+| `crew/coach/state.json` | coach | every nudge it made (up to 200, with its target) and its daily card-debt readings (60 days) |
 | `crew/health.json` | supervisor | late and failing agents, ticks in the last 24 hours |
 
 `crew/strategist/latest.json`: `{at, paths, policies, method, inputsHash, best: {id, name, steps, monthlyAed: {cards, cushion,
@@ -78,6 +82,12 @@ priceUsd, priceAt, units, fraction}], holdingsSeen, drift: [{ticker, now, target
 money: nothing is bought, unless the goals split gives investing money anyway). `units` are whole units at the last price;
 `fraction` is the same money as a fraction of a unit. It reads `invest/holdings.json` (`[{symbol, units, valueUsd}]`, a read-only
 IBKR snapshot) when Knowledge writes one.
+
+`crew/coach/latest.json`: `{at, nudge: {id, kind, style, line, since} | null, arms: [{style, tries, wins}], scorecards: [{agent,
+n, hits, line}], ledger: [{id, at, kind, style, did, effect}]}`. `style` is `cost`, `streak` or `plain`; `did` is his tap (true,
+false, or null when he has not tapped); `effect` is the measured change against his usual (below zero is the right way), null
+until it is measured. The habits agent's file also carries `merchants` (the flagged merchants, below) and `scorecard`; the runway's
+and forecast's files carry their `scorecard` too.
 
 ## The agents
 
@@ -110,7 +120,7 @@ investing agent, then the conductor and the supervisor last.
 - **habits** (every 60 min) learns his normal: robust baselines (median and MAD) from the last 26 weeks of the longer series,
   plus a running memory (exponentially weighted, half-life 60 days) that keeps learning settled days (never the last three days,
   nothing while the bank data looks behind). Days in the last two weeks with a robust z of 3 or more against at least 8
-  comparison days are unusual; a high one is posted once.
+  comparison days are unusual; a high one is posted once. Merchant drift, when the summary sends `merchants`: see Methods.
 - **freedom** (every 15 min) runs the path to work optional as a Monte Carlo that accumulates: each run adds as many random
   futures as fit in its time to one histogram, until a million paths, and starts again when the inputs change. The companion
   app's model (cards and cash pots first, then everything invested, 25 x a year of spending, at most 45 years; the 10/50/90%
@@ -139,6 +149,8 @@ watch when it is on time in under half the futures, note under 9 in 10, else ok 
 agent waits for the cards or a plan). The app's own plan check (triage kind `plan` or `myplan`) is read through its rows: each large row counts as
   the checker's kind for it (`plan_spend`, `plan_invest`), so both checks are two voices on one finding; with no large row it is
   `plan_check`. When nothing is urgent, the strategist's first step (kind `order`) is the focus.
+- **coach** (every 6 hours, after the conductor) turns the plan's focus into one concrete thing to do this week, worded in the
+  style that has worked best for him so far, and measures what it did (below). It also gathers the scorecards.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
   last run record names, as the daily ML job's does) or failing (3+ failures in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
 
@@ -268,6 +280,43 @@ quantiles of each day ahead.
   that names the pinned revision (the weights only, never data), and the forecast step runs offline from the Hub with only the
   two database secrets.
 
+**Merchant drift (habits).** When the tracker's summary sends `merchants` (`[{name, category, monthlyAed, lastMonthAed,
+thisMonthAed, count3m}]`, `monthlyAed` the average of the last 3 complete months), a merchant is flagged when this month's pace
+(this month so far scaled to the whole month, from the 7th on) or last month is 40% or more above its 3-month average and at least
+200 AED a month more, or when it is new and recurring (it charged last month and again this month and nothing in the two months
+before; at least 50 AED last month). Each flag is a board item (level watch, kind `merchant`, once a month per merchant) and is
+kept in `crew/habits/latest.json` `merchants`. Merchant names go into the store for the app and never into a log.
+
+**The coach (a learning loop).** Once a week (ISO weeks, the tracker's day) it reads the conductor's plan, the focus first and
+then the next steps, and takes the first item it can turn into an action with a measurable target: a spending series (food
+delivery, evenings, or all daily spending for kinds such as `week`, `spend_day`, `runway`, `plan_spend`, `shift`): keep it a fifth
+under his usual week (from the habits agent's running memory); a category (`category`, or `merchant` through the merchant flag the
+plan names): the same, from the tracker's weekly totals (`weeks[].byCategory`, his usual = up to 8 complete weeks before, at least
+3); the cards (`cards`, `due`, `utilisation`, or the strategist's or goals agent's step while cards charge interest): a week's share
+of the strategist's monthly card amount on the costliest card. Nothing measurable: no nudge. It is worded in one of three styles,
+each line filled only with computed figures: `cost` (how many months sooner work optional comes without the habit, or without the
+cards' interest, on the plain deterministic path: 5% a year after inflation, no swings, his average month), `streak` (days in a row
+under his usual, weeks for a category, days his card debt did not grow) and `plain` (the action alone). A style it cannot fill falls
+back to plain, and the ledger keeps the style really used. The style is chosen by Thompson sampling: each style has a Beta(1 + wins,
+1 + tries - wins) belief, one draw each from a generator seeded by the week (so the week's choice is reproducible), the highest
+draw wins. A try is a nudge whose effect was measured; a win is a try where he tapped Did it and the effect went the right way.
+The effect is measured from recorded history only, once every day of its window is settled (never today or the 2 days before):
+the 7 days from the nudge for a series (their total over his usual week, minus 1), the first whole Monday week on or after it for a
+category, the first card-debt reading a week or more later for the cards (debt then over debt at the nudge, minus 1). A nudge not
+measurable after 28 days is closed with no effect and never counted. The arms are recomputed from the kept outcomes and the
+feedback on every run, so a late tap still counts. The effect is what happened in that week, not proof that the nudge caused it.
+
+**Scorecards (`crew/scorecard.py`).** An agent keeps what it predicted, with the time, in `crew/<agent>/scores.json`, and scores
+it later against what was recorded; a prediction is never edited by hindsight, and one whose outcome can never be known (the data
+did not arrive) is dropped, not counted. Runway: the first prediction for each pay day, scored once that pay day has come, against
+the day's lowest liquid-cash readings the runway itself kept between the prediction and the pay day (a pay day with no reading in
+the 3 days before it is dropped); it said 'short' at a pShort of 0.5 or more, and a hit is when that matched. Forecast: one month-end
+forecast a month (the first made on or after the 8th, whichever forecaster made it), scored once every day of the month is in the
+settled series: the miss of its middle figure and whether the real total fell in its 10-90% range (the hit). Habits: each unusual
+day, re-read a week later once late bank items have arrived; a hit is a day that still stands out past the same robust-z line.
+Strategist: the saving a month its plans assumed, scored against what the tracker's monthly flows say he kept; a hit is within a
+quarter. The coach collects the four into its file.
+
 **Honesty labels.** Freedom, the strategist and the goals agent say 'simulated from history, not a promise' and name their market in `method`.
 The runway says it is daily spending only. The forecast names the model it shows and its exam. Nothing is a prediction of a market.
 
@@ -278,11 +327,18 @@ position>` is never posted twice). The **plan** is the conductor's reading of th
 as `ctx.plan` at the start of a tick, and the board refuses a non-urgent post of the focus's kind while one is already live, so
 the crew does not keep repeating the thing already in front of him.
 
-## Hosts
+## Hosts and triggers
 
 See [deploy/README.md](deploy/README.md). GitHub Actions in a public repository (every 15 minutes, free), an Oracle Cloud Always
 Free VM (`python -m crew forever` under systemd, pulling new code every 10 minutes), or both: the lease in `crew/lock.json`
 (a compare-and-swap on the record's version) lets only one tick run at a time.
+
+New transactions do not have to wait for the schedule. The money agents (history, watcher, checker, habits, runway, conductor,
+coach) run at once, due or not, when: the workflow is started by a `repository_dispatch` of type `money-changed` or by
+`workflow_dispatch` with the input `early` = `money` (the tracker sends one at most every 10 minutes after new rows, when it has a
+token; see deploy/README.md for the smallest token), or `python -m crew forever` (Oracle) sees the version of `money/summary.json`
+change: it reads that one number every 60 s while it sleeps, wakes, and ticks with the money agents forced, under the same lease
+(when another host holds it, it asks again a minute later). Its own refresh of the summary does not wake it.
 
 ## Privacy rules (the repository and its logs are public)
 

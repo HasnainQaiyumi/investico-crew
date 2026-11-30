@@ -12,6 +12,7 @@ API (both stores)::
 
     get(path, default=None)            -> the document, or default
     get_ver(path)                      -> (document or None, ver)   ver 0 means "not there"
+    ver(path)                          -> ver only (a small read: forever mode polls the money summary's version with it)
     put(path, obj, expect_ver=None)    -> bool   expect_ver None: always write; 0: only if absent; n: only if still n
     update(path, fn, default=None)     -> the new document (fn(old) -> new; return NO_CHANGE to write nothing)
     delete(path), list(dir)
@@ -112,6 +113,17 @@ class LocalStore:
         obj, ver = self.get_ver(path)
         return default if not ver else obj
 
+    def ver(self, path):
+        with self._locked():
+            f = self._file(path)
+            if not f.exists():
+                return 0
+            v = f.with_name(f.name + ".ver")
+            try:
+                return int(v.read_text().strip()) if v.exists() else 1
+            except ValueError:
+                return 1
+
     def put(self, path, obj, expect_ver=None):
         data = _encode(obj)
         with self._locked():
@@ -203,6 +215,13 @@ class TursoStore:
     def get(self, path, default=None):
         obj, ver = self.get_ver(path)
         return default if not ver else obj
+
+    def ver(self, path):
+        rows = self._exec(("SELECT ver FROM kv WHERE path = ?", [safe_path(path)]))[0].get("rows") or []
+        try:
+            return int(rows[0][0]["value"]) if rows else 0
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise StoreError("the database gave an odd answer")
 
     def _cas(self, path, data, ver):
         now = int(time.time())

@@ -21,6 +21,11 @@ from . import board as board_mod
 from .util import iso, parse_iso, timedelta, utcnow
 
 RUNS, LOCK, PLAN = "crew/runs.json", "crew/lock.json", "crew/plan.json"
+SUMMARY = "money/summary.json"
+# Run early, due or not, when new money data arrives (a 'money-changed' dispatch, or forever mode seeing the summary's version
+# change): history first so the others read the new days, the conductor so the plan reflects them, the coach last.
+MONEY_EARLY = ("history", "watcher", "checker", "habits", "runway", "conductor", "coach")
+POLL_S = 60
 HOSTS = ("github", "oracle", "vercel", "local")
 SLACK_S = 120          # an agent counts as due this long before its time, so a 15-minute schedule never skips a 15-minute agent
 TAIL_RESERVE_S = 20    # seconds kept back for each of the conductor and the supervisor still to come (5% of a small budget)
@@ -125,9 +130,11 @@ def release_lease(store, holder, now):
 
 
 def tick(store, host="local", budget_s=600, force=None, now=None, out=None, only=None, agent_list=None):
-    """Run every due agent once (plus `force`, due or not). Returns {"ran": [ids], "busy": bool, "skipped": [ids]}."""
+    """Run every due agent once (plus `force`: one agent id or several, due or not). Returns {"ran": [ids], "busy": bool,
+    "skipped": [ids]}."""
     if host not in HOSTS:
         raise ValueError("unknown host")
+    forced = {force} if isinstance(force, str) else set(force or ())
     t0 = time.monotonic()
     fixed = now
     now = now or utcnow()
@@ -140,7 +147,7 @@ def tick(store, host="local", budget_s=600, force=None, now=None, out=None, only
         runs = store.get(RUNS) or {}
         recs = dict(runs.get("agents") or {})
         plan = store.get(PLAN)
-        todo = [a for a in (agent_list if agent_list is not None else agents()) if (only is None or a.id in only) and (a.id == force or _due(recs.get(a.id), a, now))]
+        todo = [a for a in (agent_list if agent_list is not None else agents()) if (only is None or a.id in only) and (a.id in forced or _due(recs.get(a.id), a, now))]
         for i, a in enumerate(todo):
             later_tail = sum(1 for b in todo[i + 1:] if b.id in ("conductor", "supervisor"))
             left = budget_s - (time.monotonic() - t0) - min(TAIL_RESERVE_S, budget_s * 0.05) * later_tail
@@ -198,30 +205,62 @@ def _code_stamp():
     return max((p.stat().st_mtime for p in root.rglob("*.py")), default=0)
 
 
-def forever(make_store, host="oracle", budget_s=600, exit_on_code_change=True, out=None, max_ticks=None, sleep=time.sleep):
-    """Tick, then sleep until the next agent is due (at least 60 s, at most 15 minutes). With `exit_on_code_change` the loop ends
-    when a file of the crew changes on disk (after a git pull), so systemd starts it again on the new code."""
-    stamp, n = _code_stamp(), 0
+def _summary_ver(store):
+    """The money summary's version in the store (0 when absent), or None when the store cannot be read."""
+    try:
+        return store.ver(SUMMARY)
+    except Exception:  # noqa: BLE001 (a failed poll is simply tried again a minute later)
+        return None
+
+
+def forever(make_store, host="oracle", budget_s=600, exit_on_code_change=True, out=None, max_ticks=None, sleep=time.sleep,
+            poll_s=POLL_S):
+    """Tick, then sleep until the next agent is due (at least 60 s, at most 15 minutes). While it sleeps it looks at the money
+    summary's version every `poll_s` seconds (one small read); when it changed (new transactions), it wakes at once and runs the
+    money agents (MONEY_EARLY) due or not, under the same lease, so a tick on another host is never doubled: when the lease is
+    taken it tries again at the next poll. Its own writes to the summary (the watcher's refresh) do not wake it: the version is
+    read again after every tick. With `exit_on_code_change` the loop ends when a file of the crew changes on disk (after a git
+    pull), so systemd starts it again on the new code."""
+    stamp, n, seen, early, store = _code_stamp(), 0, None, False, None
     while max_ticks is None or n < max_ticks:
         n += 1
+        wait = 60
         try:
             store = make_store()
-            tick(store, host, budget_s, out=out)
+            res = tick(store, host, budget_s, out=out, force=MONEY_EARLY if early else None)
+            if not res["busy"]:
+                early = False
+                seen = _summary_ver(store)
+            elif seen is None:              # another host holds the lease from the start: watch for changes from now on
+                seen = _summary_ver(store)
             runs = store.get(RUNS) or {}
             nexts = [parse_iso(r.get("next")) for r in (runs.get("agents") or {}).values() if isinstance(r, dict)]
             nexts = [x for x in nexts if x]
             wait = (min(nexts) - utcnow()).total_seconds() if nexts else 60
+            if res["busy"] and early:
+                wait = poll_s
         except Exception as e:  # noqa: BLE001 (the store was unreachable: try again in a minute)
             say("forever", "tick_failed", "err=" + safe_code(type(e).__name__), out=out)
             wait = 60
-        wait = max(60, min(900, wait))
+        wait = max(poll_s if early else 60, min(900, wait))
         say("forever", "sleep", "s=%d" % wait, out=out)
         if max_ticks is not None and n >= max_ticks:
             break
-        sleep(wait)
-        if exit_on_code_change and _code_stamp() != stamp:
-            say("forever", "code_changed", out=out)
-            return 3
+        slept = 0.0
+        while slept < wait:
+            nap = min(poll_s, wait - slept)
+            sleep(nap)
+            slept += nap
+            if exit_on_code_change and _code_stamp() != stamp:
+                say("forever", "code_changed", out=out)
+                return 3
+            v = _summary_ver(store) if store is not None and not early else None
+            if v is not None and seen is not None and v != seen:
+                seen, early = v, True
+                say("forever", "money_changed", out=out)
+                break
+            if early:
+                break
     return 0
 
 

@@ -14,14 +14,19 @@ summary's days, today included) + the rest (tomorrow to the month's end), each a
 
 The learned forecaster (`python -m crew.ml forecast`, its own daily workflow) writes the same file with `by` "ml". While its copy
 is younger than ML_FRESH_H hours and for this month, this agent leaves it in place (code `ml_fresh`); it is the fallback.
+
+Scorecard (crew/forecast/scores.json, crew.scorecard): one prediction per month, whichever forecaster's copy is in the file: the
+first one made on or after day KEEP_FROM (8) of the month (an earlier one stands only until then). Once every day of that month is
+in the series and settled, it is scored: the miss is |monthEnd p50 - the real total|, and a hit is a real total inside the 10-90%
+range. A month whose days never all arrive is dropped after 4 months.
 """
 import calendar
 import random
 from datetime import date, timedelta
 
-from .. import inputs, series
+from .. import inputs, scorecard, series
 from ..runtime import Agent, register
-from ..util import iso, parse_iso, today_of
+from ..util import aed, iso, parse_day, parse_iso, today_of
 
 OUT = "crew/forecast/latest.json"
 PATHS = 5000
@@ -29,6 +34,7 @@ NAIVE_WEEKS, MODEL_WEEKS, HALF_WEEKS, CAP_Q = 8, 26, 8.0, 0.95
 HORIZON, MIN_ORIGINS = 7, 30
 REVISION = "f1"
 ML_FRESH_H = 30           # hours a copy from the learned forecaster (crew/ml/forecast.py) is kept in place of this agent's own
+KEEP_FROM, GIVE_UP_MONTHS = 8, 4
 MODEL_NAME, NAIVE_NAME = "weekday, recent weeks weigh more, big one-offs capped", "weekday average"
 
 
@@ -117,10 +123,64 @@ def ml_fresh(doc, now, today):
     return at is not None and timedelta(0) <= now - at < timedelta(hours=ML_FRESH_H)
 
 
+def _later_copy(old, new):
+    """The forecast kept for a month: the first made on or after day KEEP_FROM replaces one made before it."""
+    o, n = parse_day(old.get("made")), parse_day(new.get("made"))
+    return bool(o and n and o.day < KEEP_FROM <= n.day)
+
+
+def score(doc, latest, rows, today, now):
+    """Record this month's forecast from the file (whoever made it) and score the months that are complete. Pure apart from `doc`.
+    Returns (scored now, dropped now)."""
+    me = (latest or {}).get("monthEnd") if isinstance(latest, dict) else None
+    month = (latest or {}).get("month") if isinstance(latest, dict) else None
+    if isinstance(me, dict) and all(isinstance(me.get(k), (int, float)) for k in ("p10", "p50", "p90")) and month == today.isoformat()[:7]:
+        scorecard.record(doc, {"key": month, "at": iso(now), "made": today.isoformat(), "by": latest.get("by"),
+                               "p10": me["p10"], "p50": me["p50"], "p90": me["p90"]}, _later_copy)
+    by = {r["day"]: r["spendAed"] for r in series.settled(rows, today)}
+
+    def outcome(pr):
+        m = str(pr.get("key"))
+        try:
+            y, mo = int(m[:4]), int(m[5:7])
+        except ValueError:
+            return scorecard.DROP
+        if m >= today.isoformat()[:7]:
+            return None
+        n = calendar.monthrange(y, mo)[1]
+        days = ["%04d-%02d-%02d" % (y, mo, d) for d in range(1, n + 1)]
+        if not all(d in by for d in days):
+            months_ago = (today.year - y) * 12 + today.month - mo
+            return scorecard.DROP if months_ago > GIVE_UP_MONTHS else None
+        actual = round(sum(by[d] for d in days), 2)
+        return {"actual": actual, "miss": round(abs(pr["p50"] - actual), 2), "hit": pr["p10"] <= actual <= pr["p90"]}
+    return scorecard.settle(doc, outcome)
+
+
+def card_line(scored, n, hits):
+    if not n:
+        return "Month-end forecast: nothing to score yet; a whole month has to pass with every day in the bank data."
+    miss = sum(p.get("miss") or 0 for p in scored) / n
+    return ("Month-end forecast: over %d month%s its middle figure missed by about %s on average; the real total was inside its "
+            "10-90%% range in %d of %d." % (n, "" if n == 1 else "s", aed(miss), hits, n))
+
+
+def keep_score(ctx, summary, latest, today):
+    doc = scorecard.load(ctx.store, "forecast")
+    done, dropped = score(doc, latest, series.days(ctx.store, summary), today, ctx.now)
+    sc = scorecard.card("forecast", doc, card_line, ctx.now)
+    scorecard.save(ctx.store, "forecast", doc)
+    return sc, done, dropped
+
+
 def run(ctx):
     summary, _profile, _latest = inputs.load(ctx.store)
-    if ml_fresh(ctx.store.get(OUT), ctx.now, today_of(summary, ctx.now)):
-        ctx.log("ml_fresh")
+    kept = ctx.store.get(OUT)
+    if ml_fresh(kept, ctx.now, today_of(summary, ctx.now)):
+        done = dropped = 0
+        if summary:
+            _sc, done, dropped = keep_score(ctx, summary, kept, today_of(summary, ctx.now))
+        ctx.log("ml_fresh", scored=done, dropped=dropped)
         return {"code": "ml_fresh"}
     if not summary:
         ctx.store.put(OUT, {"at": iso(ctx.now), "by": "tick", "model": None, "revision": REVISION, "monthEnd": None, "rest": None,
@@ -150,9 +210,11 @@ def run(ctx):
         note = "Only %d past weeks to test on (30 needed), so the plain weekday average is shown." % ex["n"]
     else:
         note = "The model did not beat the plain weekday average on %d past weeks of your own days, so the average is shown." % ex["n"]
-    ctx.store.put(OUT, {"at": iso(ctx.now), "by": "tick", "month": today.isoformat()[:7], "model": MODEL_NAME if shown else NAIVE_NAME,
-                        "revision": REVISION, "monthEnd": month_end, "rest": rest, "exam": ex, "shown": shown, "note": note, "needs": None})
-    ctx.log("ok", origins=ex["n"], shown=shown, days=len(ahead))
+    doc = {"at": iso(ctx.now), "by": "tick", "month": today.isoformat()[:7], "model": MODEL_NAME if shown else NAIVE_NAME,
+           "revision": REVISION, "monthEnd": month_end, "rest": rest, "exam": ex, "shown": shown, "note": note, "needs": None}
+    doc["scorecard"], done, dropped = keep_score(ctx, summary, doc, today)
+    ctx.store.put(OUT, doc)
+    ctx.log("ok", origins=ex["n"], shown=shown, days=len(ahead), scored=done, dropped=dropped)
     return {"code": "ok"}
 
 

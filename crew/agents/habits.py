@@ -14,14 +14,28 @@ An anomaly is one of the last 14 days whose robust z, 0.6745 x (x - median) / MA
 comparison days (the same weekday when there are 8 of them, else every other day). A new day well above normal is posted once
 on the board (level watch). The payday effect compares the payday and the 4 days after it (from real dates: a payday on the 31st
 falls on the last day of a shorter month) with the other days. Every figure is computed from the summary's days.
+
+Merchants (when the tracker's summary sends `merchants`: [{name, category, monthlyAed (the average of the last 3 complete months),
+lastMonthAed, thisMonthAed, count3m}]): a merchant is flagged (board, level watch, kind 'merchant', once a month each) when
+* this month's pace (thisMonthAed scaled to the whole month, from day PACE_FROM (7) on) or last month is 40% or more above its
+  3-month average and at least 200 AED a month more; or
+* it is new and recurring: it charged last month and again this month, and nothing in the two months before last (its 3-month
+  average is last month's charge alone), at least 50 AED last month.
+Merchant names go into the stored lines and `merchants` in the file; they are never printed (the logs carry counts only).
+
+Scorecard (crew/habits/scores.json, crew.scorecard): each unusual day is recorded when first flagged, with the value that makes a
+robust z of 3 against the same comparison days (`cut`). Seven days after that day, once late bank items have had time to arrive,
+the day's value is read again from the longer series: a hit is a day that still stands out (still past `cut` the same way). A day
+missing from the series by then is dropped.
 """
 import calendar
+import hashlib
 import math
 from datetime import date, timedelta
 
-from .. import inputs, series
+from .. import inputs, scorecard, series
 from ..runtime import Agent, register
-from ..util import WEEKDAYS, iso, num, parse_day, today_of
+from ..util import WEEKDAYS, aed, has_num, iso, num, parse_day, today_of
 
 OUT = "crew/habits/latest.json"
 HALF_LIFE_DAYS = 60
@@ -30,6 +44,8 @@ RECENT_DAYS, MIN_COMPARE, Z_CUT = 14, 8, 3.0
 WINDOW_DAYS = 182          # the robust baselines look back 26 weeks of the longer series (history + the summary's own days)
 SERIES = {"day": "spendAed", "evening": "eveningAed", "delivery": "deliveryAed"}
 BOARD_KIND = {"day": "spend_day", "evening": "evening", "delivery": "delivery"}
+DRIFT, DRIFT_MIN_AED, PACE_FROM, NEW_MIN_AED = 1.4, 200.0, 7, 50.0
+CONFIRM_DAYS = 7          # an unusual day is scored this many days later, once late bank items have had time to arrive
 
 
 def median(xs):
@@ -54,6 +70,21 @@ def robust_z(x, xs):
         return 0.6745 * (x - med) / m
     mean_ad = sum(abs(v - med) for v in xs) / len(xs)
     return (x - med) / (1.253314 * mean_ad) if mean_ad else None
+
+
+def z_cut(x, xs):
+    """The value that makes a robust z of +-Z_CUT against xs, on x's side of the median (robust_z's own two cases), or None."""
+    med = median(xs)
+    m = mad(xs, med)
+    sign = 1 if x >= med else -1
+    if m:
+        return med + sign * Z_CUT * m / 0.6745
+    mean_ad = sum(abs(v - med) for v in xs) / len(xs)
+    return med + sign * Z_CUT * 1.253314 * mean_ad if mean_ad else None
+
+
+def _r2(x):
+    return None if x is None else round(x, 2)
 
 
 def days_of(summary):
@@ -153,7 +184,7 @@ def analyse(summary, profile, state, today):
                 continue
             med = median(comp)
             anomalies.append({"day": day.isoformat(), "kind": kind, "aed": round(x, 2), "z": round(z, 2),
-                              "median": round(med, 2), "sameWeekday": same})
+                              "median": round(med, 2), "sameWeekday": same, "cut": _r2(z_cut(x, comp))})
     out["anomalies"] = anomalies
     return out, state, learned
 
@@ -180,6 +211,74 @@ def item_for(a, now):
             "line": line_for(a), "aedYear": None, "ttlH": 72}
 
 
+def merchant_flags(summary, today):
+    """Pure: the merchants whose spending broke their own 3-month habit, and the new recurring ones."""
+    out = []
+    n_days = calendar.monthrange(today.year, today.month)[1]
+    for m in summary.get("merchants") or []:
+        if not isinstance(m, dict) or not isinstance(m.get("name"), str) or not m["name"].strip():
+            continue
+        avg, last, this = (num(m.get(k)) if has_num(m.get(k)) else None for k in ("monthlyAed", "lastMonthAed", "thisMonthAed"))
+        if avg is None or avg < 0:
+            continue
+        pace = round(this * n_days / today.day, 2) if this is not None and today.day >= PACE_FROM else None
+        base = {"name": m["name"].strip()[:60], "category": str(m.get("category") or "")[:40] or None, "monthlyAed": round(avg, 2),
+                "lastMonthAed": last, "thisMonthAed": this, "paceAed": pace}
+        if last is not None and last >= NEW_MIN_AED and (this or 0) > 0 and avg * 3 - last < 1:
+            out.append(dict(base, kind="new"))
+        elif avg > 0 and pace is not None and pace >= DRIFT * avg and pace - avg >= DRIFT_MIN_AED:
+            out.append(dict(base, kind="pace"))
+        elif avg > 0 and last is not None and last >= DRIFT * avg and last - avg >= DRIFT_MIN_AED:
+            out.append(dict(base, kind="last"))
+    return out
+
+
+def merchant_line(f):
+    if f["kind"] == "new":
+        return "%s is new and has charged you in each of the last two months (%s last month, %s so far this month)." % (
+            f["name"], aed(f["lastMonthAed"]), aed(f["thisMonthAed"]))
+    if f["kind"] == "pace":
+        return ("%s: about %s this month at the pace so far, against about %s a month on average over the last 3 months." % (
+            f["name"], aed(f["paceAed"]), aed(f["monthlyAed"])))
+    return "%s: %s last month, against about %s a month on average over the last 3 months." % (
+        f["name"], aed(f["lastMonthAed"]), aed(f["monthlyAed"]))
+
+
+def merchant_item(f, today, now):
+    h = hashlib.sha256(f["name"].lower().encode()).hexdigest()[:12]
+    return {"id": "merchant-%s-%s" % (today.isoformat()[:7], h), "at": iso(now), "level": "watch", "kind": "merchant",
+            "line": merchant_line(f), "aedYear": None, "ttlH": 24 * 7}
+
+
+def score(doc, anomalies, rows, today, now):
+    """Record newly flagged unusual days and score the ones CONFIRM_DAYS old. Pure apart from `doc`. (scored, dropped)."""
+    for a in anomalies:
+        if a.get("cut") is not None:
+            scorecard.record(doc, {"key": "%s|%s" % (a["kind"], a["day"]), "at": iso(now), "made": today.isoformat(),
+                                   "day": a["day"], "kind": a["kind"], "aed": a["aed"], "cut": a["cut"], "up": a["z"] > 0})
+    vals = {r["day"]: r for r in rows}
+
+    def outcome(pr):
+        d = parse_day(pr.get("day"))
+        if d is None or pr.get("kind") not in SERIES or not isinstance(pr.get("cut"), (int, float)):
+            return scorecard.DROP
+        if (today - d).days < CONFIRM_DAYS:
+            return None
+        r = vals.get(d.isoformat())
+        if r is None:
+            return scorecard.DROP
+        now_x = round(num(r[SERIES[pr["kind"]]]), 2)
+        still = now_x >= pr["cut"] if pr.get("up") else now_x <= pr["cut"]
+        return {"later": now_x, "hit": bool(still)}
+    return scorecard.settle(doc, outcome)
+
+
+def card_line(scored, n, hits):
+    if not n:
+        return "Unusual days: nothing to score yet; a flagged day is checked again a week later."
+    return "Unusual days: %d of %d still stood out a week later, once late bank items had arrived." % (hits, n)
+
+
 def run(ctx):
     summary, profile, _latest = inputs.load(ctx.store)
     if not summary:
@@ -192,13 +291,23 @@ def run(ctx):
     longer = dict(summary, days=[r for r in series.days(ctx.store, summary) if r["day"] >= cut])
     out, mem, learned = analyse(longer, profile, st.get("ew") or {}, today)
     out = dict({"at": iso(ctx.now)}, **out)
+    flags = merchant_flags(summary, today)
+    out["merchants"] = flags
+    doc = scorecard.load(ctx.store, "habits")
+    done, dropped = score(doc, out["anomalies"], series.days(ctx.store, summary), today, ctx.now)
+    out["scorecard"] = scorecard.card("habits", doc, card_line, ctx.now)
+    scorecard.save(ctx.store, "habits", doc)
     ctx.store.put(OUT, out)
     ctx.save_state({"ew": mem, "at": iso(ctx.now)})
     posted = 0
     for a in out["anomalies"]:
         if a["z"] >= Z_CUT and a["aed"] > 0 and ctx.post(item_for(a, ctx.now)) == "posted":
             posted += 1
-    ctx.log("ok", days=out["days"], learned=learned, anomalies=len(out["anomalies"]), posted=posted)
+    for f in flags:
+        if ctx.post(merchant_item(f, today, ctx.now)) == "posted":
+            posted += 1
+    ctx.log("ok", days=out["days"], learned=learned, anomalies=len(out["anomalies"]), merchants=len(flags), posted=posted,
+            scored=done, dropped=dropped)
     return {"code": "ok"}
 
 

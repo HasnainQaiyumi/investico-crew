@@ -33,7 +33,13 @@ class PrivacyTest(unittest.TestCase):
             categories=[{"category": "Zebrafish Bistro", "monthlyAed": 7777}],
             recurring=[{"name": "Quokka Gym", "monthlyAed": 4321}],
             days=days(70, spikes={TODAY - timedelta(days=2): 7777.0}),
-            freshness={"daysSinceLast": 6, "quietDays": 6})
+            freshness={"daysSinceLast": 6, "quietDays": 6},
+            merchants=[{"name": "Zebrafish Bistro", "category": "Quokka Gym", "monthlyAed": 4321, "lastMonthAed": 7777,
+                        "thisMonthAed": 6123, "count3m": 9},
+                       {"name": "Card Wombat ZQXV", "category": "Quokka Gym", "monthlyAed": 31337 / 3, "lastMonthAed": 31337,
+                        "thisMonthAed": 4321, "count3m": 2}],
+            weeks=[{"start": (TODAY - timedelta(days=TODAY.weekday() + 7 * k)).isoformat(), "byCategory": {"Quokka Gym": 8642}}
+                   for k in range(1, 9)])
         st.put(inputs.SUMMARY, s)
         st.put(inputs.PROFILE, {"answers": {}, "age": 33,
                                 "plan": {"salaryAed": 23456, "payDay": 10, "rentAed": 4321, "dailyAed": 77, "otherAed": 6123,
@@ -49,6 +55,7 @@ class PrivacyTest(unittest.TestCase):
             r["deliveryAed"] = 8642.0 if i > 250 else 12.0          # a distinctive change for the shifts agent to find
         st.put("crew/history/daily.json", {"since": hist[0]["day"], "days": hist})
         st.put("crew/market/returns.json", returns_doc())
+        st.put("coach/feedback.json", {"items": [{"id": "nudge-ZQXV", "did": True, "at": NOW.isoformat()}]})
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), small_crew(), \
                 mock.patch.dict(os.environ, env), mock.patch.object(watcher, "fetch_summary", side_effect=ValueError("ZQXV 23456")):
             R.tick(st, "local", 60, now=NOW)
@@ -64,6 +71,11 @@ class PrivacyTest(unittest.TestCase):
         ck = st.get("crew/checker/latest.json")                                     # the checker read the plan and flagged both
         self.assertEqual(sorted(f["kind"] for f in ck["flags"]), ["plan_invest", "plan_spend"])
         self.assertIn("yours", [c["id"] for c in st.get("crew/strategist/latest.json")["compare"]])
+        self.assertEqual(len(st.get("crew/habits/latest.json")["merchants"]), 2)     # both merchants flagged (stored, not printed)
+        self.assertTrue(any(i["kind"] == "merchant" for i in st.get("crew/board.json")["items"]))
+        co = st.get("crew/coach/latest.json")
+        self.assertIsNotNone(co["nudge"])
+        self.assertEqual(len(co["scorecards"]), 4)
         for line in text.splitlines():                                             # every line is 'crew <id> <code> k=n...'
             self.assertRegex(line, r"^crew [a-z_]+( [A-Za-z0-9_.:=-]+)*$")
         self.assertNotIn("z" * 40, text)

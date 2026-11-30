@@ -115,8 +115,94 @@ class TickTest(unittest.TestCase):
             R.REGISTRY.clear()
             R.REGISTRY.update(old)
         self.assertEqual(rc, 0)
-        self.assertEqual(len(naps), 1)
-        self.assertTrue(60 <= naps[0] <= 900)
+        self.assertTrue(60 <= sum(naps) <= 900)                 # one wait, taken in naps of at most a minute (it polls)
+        self.assertTrue(all(0 < x <= R.POLL_S for x in naps))
+
+    def test_forever_wakes_and_runs_the_money_agents_when_the_summary_changes(self):
+        ran, naps = [], []
+        made = [R.Agent(i, 1440, 5, n, (lambda i: lambda ctx: ran.append(i) or {"code": "ok"})(i))
+                for n, i in enumerate(R.MONEY_EARLY + ("freedom",))]
+        old, orig = R.REGISTRY.copy(), R.agents
+        R.agents = lambda: made
+        st = self.st
+
+        def nap(s):
+            naps.append(s)
+            if len(naps) == 2:                                   # new transactions arrive while it sleeps
+                st.put(R.SUMMARY, {"asOf": "new", "days": []})
+        try:
+            out = io.StringIO()
+            R.forever(lambda: st, "oracle", 30, exit_on_code_change=False, out=out, max_ticks=2, sleep=nap)
+        finally:
+            R.agents = orig
+            R.REGISTRY.clear()
+            R.REGISTRY.update(old)
+        first = len(made)
+        self.assertEqual(sorted(ran[:first]), sorted(a.id for a in made))       # the first tick: everything was due
+        self.assertEqual(sorted(ran[first:]), sorted(R.MONEY_EARLY))           # woken: only the money agents, though not due
+        self.assertEqual(len(naps), 2)                                          # it woke at the poll that saw the change
+        self.assertIn("crew forever money_changed", out.getvalue())
+
+    def test_forever_is_not_woken_by_its_own_summary_write(self):
+        naps = []
+
+        def run(ctx):
+            ctx.store.put(R.SUMMARY, {"asOf": "x"})               # the watcher refreshing the summary inside the tick
+            return {"code": "ok"}
+        ag = R.Agent("watcher", 15, 5, 1, run)
+        orig = R.agents
+        R.agents = lambda: [ag]
+        try:
+            out = io.StringIO()
+            R.forever(lambda: self.st, "oracle", 30, exit_on_code_change=False, out=out, max_ticks=2, sleep=naps.append)
+        finally:
+            R.agents = orig
+        self.assertNotIn("money_changed", out.getvalue())
+        self.assertTrue(60 <= sum(naps) <= 900)
+
+    def test_busy_lease_keeps_the_early_run_waiting(self):
+        st = self.st
+        st.put(R.SUMMARY, {"asOf": "a"})
+        ran = []
+        ag = R.Agent("watcher", 1440, 5, 1, lambda ctx: ran.append(1) or {"code": "ok"})
+        orig = R.agents
+        R.agents = lambda: [ag]
+        naps = []
+
+        def nap(s):
+            naps.append(s)
+            if len(naps) == 1:
+                st.put(R.SUMMARY, {"asOf": "b"})
+                st.put(R.LOCK, {"holder": "github-1", "until": iso(R.utcnow() + timedelta(minutes=5))})
+            if len(naps) == 3:
+                st.put(R.LOCK, {"holder": "github-1", "until": iso(R.utcnow() - timedelta(seconds=1))})
+        try:
+            R.forever(lambda: st, "oracle", 30, exit_on_code_change=False, out=io.StringIO(), max_ticks=4, sleep=nap)
+        finally:
+            R.agents = orig
+        self.assertEqual(len(ran), 2)                         # the first tick, then the early run once the lease was free
+        self.assertEqual(naps[1:3], [R.POLL_S, R.POLL_S])     # while busy it asked again every poll
+
+    def test_store_version(self):
+        self.assertEqual(self.st.ver("money/summary.json"), 0)
+        self.st.put("money/summary.json", {"a": 1})
+        self.st.put("money/summary.json", {"a": 2})
+        self.assertEqual(self.st.ver("money/summary.json"), 2)
+        db = FakeTurso()
+        self.addCleanup(db.stop)
+        t = TursoStore(db.url, "test-token-1")
+        self.assertEqual(t.ver("money/summary.json"), 0)
+        t.put("money/summary.json", {"a": 1})
+        t.put("money/summary.json", {"a": 2})
+        self.assertEqual(t.ver("money/summary.json"), 2)
+
+    def test_force_takes_several_agents(self):
+        ran = []
+        ags = [R.Agent(i, 1440, 5, n, (lambda i: lambda ctx: ran.append(i) or {"code": "ok"})(i)) for n, i in enumerate("abc")]
+        R.tick(self.st, "local", 30, now=NOW, out=io.StringIO(), agent_list=ags)
+        ran.clear()
+        R.tick(self.st, "local", 30, now=NOW, out=io.StringIO(), agent_list=ags, force={"a", "c"})
+        self.assertEqual(ran, ["a", "c"])
 
 
 if __name__ == "__main__":
