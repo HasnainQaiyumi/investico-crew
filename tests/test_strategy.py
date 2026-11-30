@@ -160,7 +160,8 @@ class StrategistTest(unittest.TestCase):
         self.assertIn("now", ids)
         self.assertIn("all_in", ids)
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(set(best), {"id", "name", "steps", "monthlyAed", "cardsClearMonths", "months", "reached", "breach"})
+        self.assertEqual(set(best), {"id", "name", "steps", "monthlyAed", "cardsClearMonths", "months", "reached", "breach",
+                                     "soonerThanYours"})
         self.assertEqual(set(best["monthlyAed"]), {"cards", "cushion", "invest"})
         text = " ".join(best["steps"])
         self.assertIn("not a promise", text)

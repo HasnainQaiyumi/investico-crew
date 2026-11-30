@@ -10,7 +10,10 @@ The plans (every plan pays each card's interest first, so no balance grows; 'to 
   cushion kept before investing (0, 1, 3 or 6 months of spending) x the rest invested once the cushion is full;
 * 'cards first, then the cash pots, then invest' (the companion app's order, costliest card first, its pots as the cushion);
 * 'what you do now': no extra on the cards, everything else kept in cash;
-* 'invest everything, ignore the cards' (their interest still paid, no cushion).
+* 'invest everything, ignore the cards' (their interest still paid, no cushion);
+* 'yours', only when he has typed a monthly plan in Knowledge (money/profile.json `plan`): invest the planned amount every month
+  from the first (at most what is left after spending and the cards' interest), the cards get only their interest, the rest stays
+  in cash, his cash today untouched. best.soonerThanYours (and each compare row's) = yours' median months minus that plan's.
 Cash above a plan's cushion at the start is used like a month's spare money.
 
 Work optional: what he owns (invested + cash) minus card debt reaches 25 times a year of spending (the companion app's yardstick).
@@ -41,7 +44,7 @@ AFF_AMOUNTS = (5000, 10000, 25000, 50000, 100000)
 AFF_PATHS = 2000
 BREACH_MAX = 0.05
 SHARES, CUSHIONS = (0, 25, 50, 75, 100), (0, 1, 3, 6)
-MODEL = "s2"                      # part of the hash: a change to the model starts the futures again
+MODEL = "s3"                      # part of the hash: a change to the model starts the futures again
 NEVER = sim.MAX_MONTHS + 1
 
 
@@ -57,11 +60,13 @@ def plan_inputs(summary, profile, now, latest=None, rows=None, market=None):
     if saving <= 0:
         return None, "surplus"
     ratios, _src = series.spend_ratios(rows if rows is not None else series.merged(None, summary), today_of(summary, now), summary)
+    mine = inputs.plan_of(profile)
     return {"invested": sig(num(summary.get("investedAed"))), "cash": sig(max(0.0, num(summary.get("liquidAed")))),
             "spend": sig(spend_m), "saving": sig(saving), "target": sig(spend_m * 12 * 25),
             "debts": [[sig(o), round(r, 3)] for o, r in inputs.card_rates(summary)],
             "pots": sig(inputs.pot_target(summary, profile, latest)), "ratios": ratios, "shock": sim.SHOCK_P,
-            "market": (market or sim.Market()).ident, "model": MODEL}, None
+            "market": (market or sim.Market()).ident, "model": MODEL,
+            "yours": sig(mine["investAed"]) if mine else None}, None
 
 
 def inputs_hash(inp):
@@ -88,6 +93,9 @@ def policies(inp):
     out.append(sim.Plan("now", "What you do now: nothing extra on the cards, everything else kept in cash", share=0.0,
                         cushion=sim.INF, invest=False))
     out.append(sim.Plan("all_in", "Invest everything, ignore the cards (their interest still paid)", share=0.0, cushion=0.0))
+    if inp.get("yours") is not None:
+        out.append(sim.Plan("yours", "Your plan: invest %s every month from now, pay the cards only their interest" % aed(inp["yours"]),
+                            share=0.0, cushion=sim.INF, invest=True, excess=False, fixed=inp["yours"]))
     return out
 
 
@@ -203,6 +211,9 @@ def first_month(w, p):
         cards = min(x, interest) + p.share * max(0.0, x - interest)
         cards = min(cards, D + interest)
         x -= cards
+    if p.fixed is not None:
+        invest = min(x, p.fixed)
+        return {"cards": round(cards), "cushion": round(x - invest), "invest": round(invest)}
     cushion = min(max(0.0, p.cushion - C), x)
     x -= cushion
     invest = x if p.invest else 0.0
@@ -217,7 +228,7 @@ def _months(m):
     return "about %d months" % m if m < 24 else "about %s years" % ("%.1f" % (m / 12)).rstrip("0").rstrip(".")
 
 
-def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe):
+def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe, sooner=None):
     S = w.S
     many = len(w.debts) > 1
     out = []
@@ -240,6 +251,8 @@ def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe):
                 ", then the next costliest" if many else ""))
     if p.id == "now":
         out.append("Keep everything else you save in cash, as now.")
+    elif p.fixed is not None:
+        out.append("Invest about %s a month, as your plan says, and keep the rest of what you save in cash." % aed(split["invest"]))
     else:
         if p.cushion > 0:
             k = p.cushion / S if S else 0
@@ -256,6 +269,10 @@ def steps_of(p, w, split, clear_m, q, reached, breach, paths, safe):
         elif w.debts and p.share > 0:
             rest += " once the cards are clear"
         out.append(rest + ".")
+    if sooner and p.id != "yours":
+        what = "your own plan (investing first while the cards charge interest)" if w.debts else "your own plan"
+        out.append(("%s sooner than %s, in the middle future." % (_months(sooner).capitalize(), what)) if sooner > 0 else
+                   "%s later than your own plan in the middle future, but it runs short of cash less often." % _months(-sooner).capitalize())
     mid = q.get("p50")
     tail = ("the middle one in %s" % _months(mid)) if mid else "but the middle one does not within 45 years"
     out.append("Simulated from history, not a promise: %d%% of %s futures reach work optional within 45 years, %s; %d%% ran short "
@@ -272,14 +289,23 @@ def report(state, inp, now, market, aff):
     p, q, reached, breach, clear_m = ranked[0]
     safe = breach <= BREACH_MAX
     split = first_month(w, p)
-    best = {"id": p.id, "name": p.name, "steps": steps_of(p, w, split, clear_m, q, reached, breach, state["paths"], safe),
-            "monthlyAed": split, "cardsClearMonths": clear_m, "months": q, "reached": reached, "breach": breach}
+    yours = next((r for r in ranked if r[0].id == "yours"), None)
+
+    def vs_yours(mid):
+        """Months sooner than his own plan (negative: later), or None when either middle future never gets there."""
+        y = yours[1]["p50"] if yours else None
+        return None if y is None or mid is None else y - mid
+    sooner = vs_yours(q["p50"])
+    best = {"id": p.id, "name": p.name, "steps": steps_of(p, w, split, clear_m, q, reached, breach, state["paths"], safe, sooner),
+            "monthlyAed": split, "cardsClearMonths": clear_m, "months": q, "reached": reached, "breach": breach,
+            "soonerThanYours": sooner}
     seen, compare = set(), []
-    for row in ranked[:5] + [r for r in ranked if r[0].id in ("now", "all_in")]:
+    for row in ranked[:5] + [r for r in ranked if r[0].id in ("now", "all_in", "yours")]:
         if row[0].id in seen:
             continue
         seen.add(row[0].id)
-        compare.append({"id": row[0].id, "name": row[0].name, "p50": row[1]["p50"], "reached": row[2], "breach": row[3]})
+        compare.append({"id": row[0].id, "name": row[0].name, "p50": row[1]["p50"], "reached": row[2], "breach": row[3],
+                        "soonerThanYours": vs_yours(row[1]["p50"])})
     return {"at": iso(now), "paths": state["paths"], "policies": len(pols), "method": method_of(inp, market),
             "inputsHash": state["inputsHash"], "best": best, "compare": compare, "affordability": aff, "needs": None}
 

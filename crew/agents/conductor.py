@@ -15,7 +15,8 @@ and the board skips a non-urgent post of the focus's kind while one is already l
 Three analysts are read from their own files (each only while fresh, FRESH_H): the runway (kind 'runway': a 20% or higher chance
 the cash runs out before pay day is watch, 50% or higher urgent), the shifts (kind 'shift': a change in the last SHIFT_DAYS days,
 watch when the level went up, note when it went down; money at stake = the extra a day x 365) and the strategist (kind 'plan',
-level note, its first step). When nothing is urgent, the strategist's first step is the focus and the top item moves to the next
+level note, its first step). The checker's `flags` join too (kinds 'plan_invest' and 'plan_spend', watch: planned investing that
+did not happen while the cards owe, or a month 25%+ over his spending plan), the same items it posts on the board. When nothing is urgent, the strategist's first step is the focus and the top item moves to the next
 steps: the plan to work optional is the thing to do when nothing is on fire.
 """
 import math
@@ -29,7 +30,9 @@ WEIGHT = board_mod.LEVELS
 TRIAGE_MAX_H = 12
 MIRRORS = {"due": {"watcher"}, "data": {"watcher"}}     # kind -> crew agents that apply the app's own rule for that kind
 RUNWAY, SHIFTS, STRATEGIST = "crew/runway/latest.json", "crew/shifts/latest.json", "crew/strategist/latest.json"
-FRESH_H = {RUNWAY: 6, SHIFTS: 36, STRATEGIST: 12}
+CHECKER = "crew/checker/latest.json"
+FRESH_H = {RUNWAY: 6, SHIFTS: 36, STRATEGIST: 12, CHECKER: 18}
+CHECKER_KINDS = ("plan_invest", "plan_spend")
 SHORT_WATCH, SHORT_URGENT, SHIFT_DAYS = 0.2, 0.5, 60
 WHAT = {"spend": "daily spending", "delivery": "food delivery", "evening": "evening spending"}
 
@@ -59,6 +62,11 @@ def analyst_signals(store, now):
             out.append({"kind": "shift", "level": "watch" if up else "note", "aedYear": round((a - b) * 365) if up else None,
                         "source": "shifts", "line": "Your %s changed around %s: from about %s to about %s a day." % (
                             WHAT[s["name"]], d.isoformat(), aed(b), aed(a))})
+    ck = store.get(CHECKER)
+    if _fresh(ck, CHECKER, now):
+        for f in ck.get("flags") or []:
+            if isinstance(f, dict) and f.get("kind") in CHECKER_KINDS and f.get("level") in WEIGHT and isinstance(f.get("line"), str):
+                out.append({"kind": f["kind"], "level": f["level"], "aedYear": f.get("aedYear"), "source": "checker", "line": f["line"]})
     st = store.get(STRATEGIST)
     best = (st or {}).get("best") if isinstance(st, dict) else None
     if _fresh(st, STRATEGIST, now) and isinstance(best, dict) and best.get("steps"):

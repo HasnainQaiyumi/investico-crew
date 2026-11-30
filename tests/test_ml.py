@@ -312,7 +312,8 @@ class PinsTest(unittest.TestCase):
         self.assertNotIn("--extra-index-url", wf)
         self.assertEqual(wf.count("--require-hashes"), 2)
         self.assertIn(fc.REVISION, wf)                                                   # the weights cache is keyed by it
-        self.assertRegex(wf, r"path: ~/\.cache/huggingface/hub/models--amazon--chronos-bolt-small")
+        self.assertIn("HF_HOME: ${{ github.workspace }}/.hf", wf)                          # the weights go where the cache looks
+        self.assertRegex(wf, r"path: \.hf/hub\n")
         self.assertNotIn("upload-artifact", wf)
         for uses in re.findall(r"uses: (\S+)", wf):
             self.assertRegex(uses, r"@[0-9a-f]{40}$", uses)                              # actions pinned to a commit

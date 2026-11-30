@@ -15,7 +15,7 @@ from test_agents import small_crew
 
 MARKS = ["ZQXV", "Zebrafish Bistro", "Quokka Gym", "Card Wombat", "23456", "23,456", "4321", "4,321", "6123", "6,123", "7777", "7,777",
          "31337", "31,337", "8642", "8,642", "about", "AED", "due", "limit", "Thursday", "Tuesday", "spending", "cushion", "card",
-         "futures", "pay day", "promise"]
+         "futures", "pay day", "promise", "planned", "transfers", "market moves", "Your plan", "sooner"]
 
 
 class PrivacyTest(unittest.TestCase):
@@ -26,6 +26,8 @@ class PrivacyTest(unittest.TestCase):
             salary={"aed": 23456, "payDay": 10},
             averages={"months": 3, "inAed": 23456, "spendAed": 6123, "sentOutAed": 777, "keptAed": 8642},
             liquidAed=31337, investedAed=4321,
+            flows=[{"month": "2026-02", "inAed": 23456, "spendAed": 31337, "sentOutAed": 7777, "keptAed": 0},
+                   {"month": "2026-03", "inAed": 0, "spendAed": 6123, "sentOutAed": 8642, "keptAed": 0}],
             cards=[{"name": "Card Wombat ZQXV", "owedAed": 4321, "limitAed": 5000, "dueDate": (TODAY + timedelta(days=1)).isoformat(),
                     "paidInFull": False, "cost12mAed": 7777}],
             categories=[{"category": "Zebrafish Bistro", "monthlyAed": 7777}],
@@ -33,7 +35,11 @@ class PrivacyTest(unittest.TestCase):
             days=days(70, spikes={TODAY - timedelta(days=2): 7777.0}),
             freshness={"daysSinceLast": 6, "quietDays": 6})
         st.put(inputs.SUMMARY, s)
-        st.put(inputs.PROFILE, {"answers": {}, "age": 33})
+        st.put(inputs.PROFILE, {"answers": {}, "age": 33,
+                                "plan": {"salaryAed": 23456, "payDay": 10, "rentAed": 4321, "dailyAed": 77, "otherAed": 6123,
+                                         "investAed": 8642, "at": "2026-03-01T00:00:00+00:00"}})
+        st.put("crew/checker/state.json", {"obs": {"2026-01-31": {"inv": 31337, "owed": 4321},
+                                                    "2026-02-28": {"inv": 31337, "owed": 7777}}})
         st.put(inputs.LATEST, {"triage": [{"kind": "cards", "level": "urgent", "aedYear": 7777,
                                            "line": "Card Wombat ZQXV cost 7,777 AED in interest."}]})
         out, err = io.StringIO(), io.StringIO()
@@ -55,6 +61,9 @@ class PrivacyTest(unittest.TestCase):
         self.assertTrue(st.get("crew/shifts/latest.json")["series"])              # the new agents really worked on the data
         self.assertGreater(st.get("crew/strategist/latest.json")["paths"], 0)
         self.assertIsNotNone(st.get("crew/runway/latest.json")["pShort"])
+        ck = st.get("crew/checker/latest.json")                                     # the checker read the plan and flagged both
+        self.assertEqual(sorted(f["kind"] for f in ck["flags"]), ["plan_invest", "plan_spend"])
+        self.assertIn("yours", [c["id"] for c in st.get("crew/strategist/latest.json")["compare"]])
         for line in text.splitlines():                                             # every line is 'crew <id> <code> k=n...'
             self.assertRegex(line, r"^crew [a-z_]+( [A-Za-z0-9_.:=-]+)*$")
         self.assertNotIn("z" * 40, text)

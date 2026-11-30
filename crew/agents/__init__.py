@@ -1,2 +1,2 @@
 """Importing this package registers every agent with the runtime. Add a new agent's module here."""
-from . import history, market, watcher, habits, freedom, shifts, forecast, runway, strategist, conductor, supervisor  # noqa: F401
+from . import history, checker, market, watcher, habits, freedom, shifts, forecast, runway, strategist, conductor, supervisor  # noqa: F401

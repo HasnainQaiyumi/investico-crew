@@ -22,6 +22,8 @@ His money, in real terms (income keeps up with inflation, so the plan is in toda
 A plan decides where each month's money goes: every card's interest first (so no balance grows), then `share` of what is left on
 top to the cards (costliest first), then the cash cushion up to its target, then the rest is invested (or kept in cash). A plan with
 `whole` invests nothing in a month that still paid a card or a pot (the app's 'fill months' rule, so freedom keeps the app's answer).
+A plan with `fixed` (his own plan, 'yours') invests that amount a month, or what is left after spending and the cards' interest when
+that is less, and keeps the rest in cash; nothing goes on the cards beyond their interest.
 
 Common random numbers: a batch of futures is drawn once from a seeded generator and every plan is walked through the same futures,
 so the difference between two plans is the plans, not the luck of the draw.
@@ -118,11 +120,12 @@ class World:
 
 
 class Plan:
-    __slots__ = ("id", "name", "share", "cushion", "invest", "count_cash", "whole", "excess")
+    __slots__ = ("id", "name", "share", "cushion", "invest", "count_cash", "whole", "excess", "fixed")
 
-    def __init__(self, id, name, share=1.0, cushion=0.0, invest=True, count_cash=True, whole=False, excess=True):
+    def __init__(self, id, name, share=1.0, cushion=0.0, invest=True, count_cash=True, whole=False, excess=True, fixed=None):
         self.id, self.name, self.share, self.cushion = id, name, float(share), float(cushion)
         self.invest, self.count_cash, self.whole, self.excess = invest, count_cash, whole, excess
+        self.fixed = None if fixed is None else max(0.0, float(fixed))
 
 
 FIRST, MORE = 48, 48              # a future is drawn 4 years at a time, only as far as some plan needs it
@@ -172,7 +175,7 @@ def walk(f, w, p, oneoff=0.0, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS
     gs, gc, gd, rs, sh = f.gs, f.gc, f.gd, f.rs, f.sh
     L = len(gs)
     S, s, target = w.S, w.s, w.target
-    share, cushion, invest, count, whole = p.share, p.cushion, p.invest, p.count_cash, p.whole
+    share, cushion, invest, count, whole, fixed = p.share, p.cushion, p.invest, p.count_cash, p.whole, p.fixed
     owed = [o for o, _r in w.debts] or [0.0]         # borrowing joins the costliest card (slot 0), so it is paid first
     grow = [1.0 + r for _o, r in w.debts] or [1.0 + w.borrow]
     n = len(owed)
@@ -246,6 +249,10 @@ def walk(f, w, p, oneoff=0.0, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS
                 D += -C
                 C = 0.0
                 uncovered = True
+        elif x > 0 and fixed is not None:          # his own plan: a fixed amount invested (at most what is left), the rest in cash
+            q = x if x < fixed else fixed
+            V += q
+            C += x - q
         elif x > 0:
             filled = False
             room = cushion - C

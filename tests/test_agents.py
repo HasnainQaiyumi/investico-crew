@@ -418,7 +418,7 @@ class SupervisorTest(unittest.TestCase):
                            "freedom": {"at": (NOW - timedelta(minutes=40)).isoformat(), "fails": 0},
                            "conductor": {"at": (NOW - timedelta(minutes=5)).isoformat(), "fails": 0},
                            **{a: {"at": (NOW - timedelta(minutes=10)).isoformat(), "fails": 0}
-                              for a in ("history", "market", "shifts", "forecast", "runway", "strategist")}},
+                              for a in ("history", "checker", "market", "shifts", "forecast", "runway", "strategist")}},
                 "ticks": [(NOW - timedelta(hours=h)).isoformat() for h in (1, 2, 30)]}
         h = supervisor.health(runs, R.agents(), NOW, "github")
         self.assertEqual(h["late"], ["freedom"])
@@ -458,7 +458,7 @@ class FullTickTest(unittest.TestCase):
         seed(st)
         with small_crew():
             res = R.tick(st, "local", 60, now=NOW, out=io.StringIO())
-        self.assertEqual(res["ran"], ["history", "market", "watcher", "habits", "freedom", "shifts", "forecast", "runway",
+        self.assertEqual(res["ran"], ["history", "checker", "market", "watcher", "habits", "freedom", "shifts", "forecast", "runway",
                                       "strategist", "conductor", "supervisor"])
         runs = st.get(R.RUNS)
         self.assertEqual(set(runs), {"agents", "host", "at", "ticks"})

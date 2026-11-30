@@ -86,7 +86,7 @@ def run(ctx):
     payday = next_payday(today, pd)
     days = [today + timedelta(days=i) for i in range(1, (payday - today).days + 1)]
     inc = inputs.income(summary, profile)
-    salary = num(inc.get("aed")) if inc.get("source") in ("declared", "detected", "setup") else 0.0
+    salary = num(inc.get("aed")) if inc.get("source") in inputs.SALARY_SOURCES else 0.0
     liquid = num(summary.get("liquidAed"))
     p, lo10, lo50 = simulate(liquid, days, pool_of, salary, PATHS, "%s:%s:%d" % (today.isoformat(), payday.isoformat(), round(liquid)))
     ctx.store.put(OUT, dict(base, paths=PATHS, payday=payday.isoformat(), daysLeft=len(days), liquidAed=round(liquid), pShort=p,

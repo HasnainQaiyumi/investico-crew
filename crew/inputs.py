@@ -1,8 +1,10 @@
 """Reading the Knowledge app's money files (read-only for the crew) and the few rules both apps must agree on.
 
 The rules mirror the Knowledge app's money.py so the crew and the app give the same middle answer:
-* income: a declared salary, else a detected one, else the salary typed in Setup (profile.salary), else flows that cover at least
-  half of what goes out;
+* income: a declared salary (the tracker's), else a detected one, else the salary in his monthly plan (profile.plan.salaryAed),
+  else the salary typed in Setup (profile.salary), else flows that cover at least half of what goes out;
+* his monthly plan (profile.plan, typed in Knowledge): salary, pay day, rent, food and travel a day, other spending a month and
+  what he plans to invest a month. Planned monthly spending = rent + a day x 30.4 + other;
 * monthly saving: averages.keptAed when positive, else income minus spending minus money sent out;
 * card debt: cards that still owe and are not paid in full (or, when not told, cost something over the last 12 months);
 * cash pots filled before investing: the pots the companion app worked out (money/latest.json `pots`, every pot but the
@@ -35,14 +37,49 @@ def clean_salary(raw):
     return {"aed": a, "payDay": day}
 
 
+DAYS_A_MONTH = 30.4
+PLAN_FIELDS = ("salaryAed", "rentAed", "dailyAed", "otherAed", "investAed")
+
+
+def plan_of(profile):
+    """His monthly plan from money/profile.json `plan`, checked: {salaryAed, payDay, rentAed, dailyAed, otherAed, investAed, at},
+    or None when there is none or it is not a sensible one (a salary of 100 AED to 10 million, every other figure 0 or more)."""
+    raw = (profile or {}).get("plan")
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for f in PLAN_FIELDS:
+        v = raw.get(f, 0 if f != "salaryAed" else None)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v < 0 or v > 10_000_000:
+            return None
+        out[f] = float(v)
+    if out["salaryAed"] < 100:
+        return None
+    pd = raw.get("payDay")
+    out["payDay"] = pd if isinstance(pd, int) and not isinstance(pd, bool) and 1 <= pd <= 31 else None
+    out["at"] = raw.get("at") if isinstance(raw.get("at"), str) else None
+    return out
+
+
+def planned_spend(plan):
+    """Planned spending a month: rent + food and travel a day x 30.4 + other spending."""
+    return plan["rentAed"] + plan["dailyAed"] * DAYS_A_MONTH + plan["otherAed"]
+
+
+SALARY_SOURCES = ("declared", "detected", "plan", "setup")      # a salary, not flows
+
+
 def income(summary, profile):
-    """{aed, payDay, source} with source declared | detected | setup | flows | None."""
+    """{aed, payDay, source} with source declared | detected | plan | setup | flows | None (that order of precedence)."""
     sal = summary.get("salary") or {}
     if num(sal.get("aed")) > 0:
         return {"aed": num(sal["aed"]), "payDay": sal.get("payDay"), "source": "declared"}
     det = summary.get("salaryDetected") or {}
     if isinstance(det, dict) and num(det.get("aed")) > 0:
         return {"aed": num(det["aed"]), "payDay": det.get("payDay"), "source": "detected"}
+    pl = plan_of(profile)
+    if pl:
+        return {"aed": pl["salaryAed"], "payDay": pl["payDay"], "source": "plan"}
     st = clean_salary((profile or {}).get("salary"))
     if st:
         return {"aed": st["aed"], "payDay": st["payDay"], "source": "setup"}
@@ -71,7 +108,7 @@ def monthly_saving(summary, profile):
     inc = income(summary, profile)
     if kept > 0:
         return kept
-    if inc["source"] in ("declared", "detected", "setup"):
+    if inc["source"] in SALARY_SOURCES:
         return inc["aed"] - spend - sent
     if inc["source"] == "flows":
         return kept if "keptAed" in avg else inc["aed"] - spend - sent

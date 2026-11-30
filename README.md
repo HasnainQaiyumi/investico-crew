@@ -28,7 +28,10 @@ that use them, so the tests run anywhere without them.
 
 It **reads** (read-only) three files a companion app keeps in the same table: `money/summary.json` (the totals summary of a
 finance tracker: averages, days, cards, categories, freshness...), `money/latest.json` (that app's own analysis, with a ranked
-`triage`) and `money/profile.json` (interview answers, a salary from setup, an age or birth year). The watcher may also refresh
+`triage`) and `money/profile.json` (interview answers, a salary from setup, an age or birth year, and his monthly plan `plan`:
+`{salaryAed, payDay, rentAed, dailyAed, otherAed, investAed, at}`, typed in Knowledge, which keeps `salary` in step with it).
+Income comes from, in this order: the tracker's salary, a salary it detected, the plan's `salaryAed`, the Setup salary, then the
+flows. Planned spending a month = `rentAed` + `dailyAed` x 30.4 + `otherAed`. The watcher may also refresh
 `money/summary.json` itself (same shape, only when newer).
 
 It **writes** only under `crew/`:
@@ -43,6 +46,7 @@ It **writes** only under `crew/`:
 | `crew/freedom/latest.json` | freedom | months (and ages) to work optional in the 10/50/90% futures that get there, the share that does, paths, standard error |
 | `crew/watcher/latest.json` | watcher | when the summary is from, whether it is fresh, what it posted |
 | `crew/history/daily.json` | history | `{since, days: [{day, spendAed, deliveryAed, eveningAed, count}]}`: his settled days, up to 3 years |
+| `crew/checker/latest.json` | checker | `{at, month, rows: [{kind, planned, actual, gap, line}], soFar: {month, days, daysInMonth, rows}, flags, needs, method}`: last month (and this one so far) against his plan |
 | `crew/market/returns.json` | market | `{at, source, months: [{m, stocks, bonds, cash, infl}], from, to}`: real monthly returns |
 | `crew/strategist/latest.json` | strategist | the best way to split his spare money, how it compares, what one-off spends cost (see below) |
 | `crew/runway/latest.json` | runway | `{at, paths, payday, daysLeft, liquidAed, pShort, low: {p10, p50}, needs}`: will the cash last to pay day |
@@ -52,8 +56,8 @@ It **writes** only under `crew/`:
 | `crew/health.json` | supervisor | late and failing agents, ticks in the last 24 hours |
 
 `crew/strategist/latest.json`: `{at, paths, policies, method, inputsHash, best: {id, name, steps, monthlyAed: {cards, cushion,
-invest}, cardsClearMonths, months: {p10, p50, p90}, reached, breach}, compare: [{id, name, p50, reached, breach}] (the top 5 plus
-'what you do now' and 'invest everything, ignore the cards'), affordability: [{aed, monthsLater, breachDelta}] (one-off spends of
+invest}, cardsClearMonths, months: {p10, p50, p90}, reached, breach, soonerThanYours}, compare: [{id, name, p50, reached, breach,
+soonerThanYours}] (the top 5 plus 'what you do now', 'invest everything, ignore the cards' and, with a plan, 'yours'), affordability: [{aed, monthsLater, breachDelta}] (one-off spends of
 5,000 to 100,000 AED), needs}` with `needs` null, `summary`, `salary` or `surplus`. `paths` x `policies` is how many futures were
 simulated. Every file under `crew/` that holds a simulated figure says how it was made in `method`.
 
@@ -66,6 +70,15 @@ the supervisor last.
   merged in (never today or the 2 days before it; not the trailing quiet days while the bank data looks behind); a day already
   kept is replaced only when the summary's value differs (banks add late items); at most 3 years. Every other agent reads the
   longer series through `crew/series.py` (this memory with the summary's own days on top).
+- **checker** (every 6 hours, right after history) holds last month, and the month so far, against his own plan. Four rows,
+  each `{kind, planned, actual, gap, line}` (gap = actual - planned): `spend` (the tracker's `flows[].spendAed`, else the month's
+  settled days; the plan for the month so far is an even share of the month's), `invest` (the change in `investedAed` between
+  the checker's own daily readings within 3 days of each month's end, kept 70 days in its state; market moves included; without
+  both readings `actual` is null and the line says 'not seen'), `transfers` (`flows[].sentOutAed` and its share of the salary;
+  no plan, no names) and `cards` (what the cards that charge interest owe now against the reading nearest a month ago). It posts
+  a watch item (kinds `plan_invest`, `plan_spend`) when, in the last complete month, he planned to invest but nothing reached his
+  investments while the cards owe money, or spent 25% or more over the plan; the same items are in the file's `flags`, which the
+  conductor scores. needs: `plan` without a plan (rows still written with `planned` null, so the readings build up), `summary`.
 - **market** (weekly, again after 6 hours when a download fails) keeps real monthly returns for the simulations, from free
   sources with no key: Yahoo's chart API (monthly adjusted close, dividends reinvested) for VFINX (an S&P 500 index fund) and VBMFX
   (a total US bond index fund), the 13-week T-bill yield ^IRX (BIL when it fails) and US CPI from FRED's keyless CSV. Real =
@@ -95,7 +108,7 @@ the supervisor last.
 - **strategist** (every 60 min, up to 300 s) compares ways of splitting his spare money each month (below).
 - **conductor** (every 30 min) ranks every kind of signal on the board, in the app's triage (when it is at most 12 hours old) and
   from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
-  up, note when down; the strategist's first step, note) by level first, then by money at stake and how many independent sources
+  up, note when down; the strategist's first step, note; the checker's `flags`, watch) by level first, then by money at stake and how many independent sources
   agree, and writes one focus. When nothing is urgent, the strategist's first step is the focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
   last run record names, as the daily ML job's does) or failing (3+ failures in a row), and on GitHub keeps the schedule alive with a monthly `.keepalive` commit.
@@ -123,8 +136,11 @@ terms (income keeps up with inflation; everything is in today's dirhams).
 
 **The strategist.** Plans: a grid of (share of the spare money on top to the cards: 0, 25, 50, 75, 100%) x (cash cushion before
 investing: 0, 1, 3, 6 months of spending) with the rest invested, plus 'cards first (costliest first), then the cash pots, then
-invest' (the app's order), 'what you do now' (nothing extra on the cards, everything kept in cash) and 'invest everything, ignore
-the cards'. Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
+invest' (the app's order), 'what you do now' (nothing extra on the cards, everything kept in cash), 'invest everything, ignore
+the cards' and, when he has a monthly plan, 'yours': invest `plan.investAed` every month from the first (at most what is left
+after spending and the cards' interest), the cards get only their interest, the rest stays in cash and his cash today is left as
+it is. `soonerThanYours` = yours' median months minus that plan's (null when either never gets there), and the best plan's steps
+say 'About N months sooner than your own plan (investing first while the cards charge interest)' when it beats yours. Every plan pays each card's interest first, so no balance grows. Cash above a plan's cushion at the start is used like a
 month's spare money. In its futures each month has a 3% chance of an emergency costing an extra month of spending. Work optional:
 invested + cash - card debt reaches 25 x a year of spending. Breach (ran short of cash): in the first 10 years, something had to be
 borrowed: a month (emergencies included) that saving and cash could not pay, or a one-off spend bigger than his cash; no cash while
