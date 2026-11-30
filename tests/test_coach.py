@@ -121,6 +121,18 @@ class CoachStepTest(unittest.TestCase):
         arms = {a["style"]: a for a in doc["arms"]}
         self.assertEqual((arms[e["style"]]["tries"], arms[e["style"]]["wins"]), (1, 1))
 
+    def test_lagging_bank_data_is_never_read_as_cheap_days(self):
+        since = date(2026, 3, 9)
+        st, _doc, _n = self.run_step({}, since, flat(60, since - timedelta(days=1)))
+        today = since + timedelta(days=10)
+        rows = [dict(r, deliveryAed=0.0) if r["day"] >= (today - timedelta(days=5)).isoformat() else r
+                for r in flat(70, today, delivery=10.0)]
+        behind = summary(today=today.isoformat(), days=[], freshness={"daysSinceLast": 5, "quietDays": 5})
+        st, _doc, n = self.run_step(st, today, rows, s=behind)
+        self.assertEqual(n["measured"], 0)                             # its last days are the quiet ones: not known yet
+        st, _doc, n = self.run_step(st, today, rows)                   # the same days once the bank data is not behind
+        self.assertEqual(n["measured"], 1)
+
     def test_a_missing_day_means_no_effect_and_it_gives_up_after_four_weeks(self):
         since = TODAY
         st, _doc, _n = self.run_step({}, since, flat(60, since))

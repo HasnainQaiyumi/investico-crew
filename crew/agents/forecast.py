@@ -17,7 +17,7 @@ is younger than ML_FRESH_H hours and for this month, this agent leaves it in pla
 
 Scorecard (crew/forecast/scores.json, crew.scorecard): one prediction per month, whichever forecaster's copy is in the file: the
 first one made on or after day KEEP_FROM (8) of the month (an earlier one stands only until then). Once every day of that month is
-in the series and settled, it is scored: the miss is |monthEnd p50 - the real total|, and a hit is a real total inside the 10-90%
+in the series and settled (never the trailing quiet days while the bank data looks behind), it is scored: the miss is |monthEnd p50 - the real total|, and a hit is a real total inside the 10-90%
 range. A month whose days never all arrive is dropped after 4 months.
 """
 import calendar
@@ -129,7 +129,7 @@ def _later_copy(old, new):
     return bool(o and n and o.day < KEEP_FROM <= n.day)
 
 
-def score(doc, latest, rows, today, now):
+def score(doc, latest, rows, today, now, lag=series.SETTLE_DAYS):
     """Record this month's forecast from the file (whoever made it) and score the months that are complete. Pure apart from `doc`.
     Returns (scored now, dropped now)."""
     me = (latest or {}).get("monthEnd") if isinstance(latest, dict) else None
@@ -137,7 +137,7 @@ def score(doc, latest, rows, today, now):
     if isinstance(me, dict) and all(isinstance(me.get(k), (int, float)) for k in ("p10", "p50", "p90")) and month == today.isoformat()[:7]:
         scorecard.record(doc, {"key": month, "at": iso(now), "made": today.isoformat(), "by": latest.get("by"),
                                "p10": me["p10"], "p50": me["p50"], "p90": me["p90"]}, _later_copy)
-    by = {r["day"]: r["spendAed"] for r in series.settled(rows, today)}
+    by = {r["day"]: r["spendAed"] for r in series.settled(rows, today, lag)}
 
     def outcome(pr):
         m = str(pr.get("key"))
@@ -167,7 +167,7 @@ def card_line(scored, n, hits):
 
 def keep_score(ctx, summary, latest, today):
     doc = scorecard.load(ctx.store, "forecast")
-    done, dropped = score(doc, latest, series.days(ctx.store, summary), today, ctx.now)
+    done, dropped = score(doc, latest, series.days(ctx.store, summary), today, ctx.now, series.lag_of(summary))
     sc = scorecard.card("forecast", doc, card_line, ctx.now)
     scorecard.save(ctx.store, "forecast", doc)
     return sc, done, dropped

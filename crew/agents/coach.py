@@ -24,8 +24,9 @@ A style it cannot fill with a figure falls back to plain, and the ledger records
 
 The learning loop. Knowledge writes coach/feedback.json {items: [{id, did, at}]} (his 'Did it' taps; the newest tap per id wins).
 The effect is measured from history only, over the nudge's 7 days, once they are all settled (series: the 7 days from `since`, each
-day in the longer series and before today - 2; category: the first Monday week starting on or after `since`, in the tracker's
-weeks, once it ended 2+ days ago; cards: the first daily debt reading 7+ days later). effect = that window / his usual - 1 (for the
+day in the longer series and before today - 2, or before the trailing quiet days while the bank data looks behind, so a gap is
+never read as a cheap day; category: the first Monday week starting on or after `since`, in the tracker's weeks, once it ended
+that many days ago; cards: the first daily debt reading 7+ days later). effect = that window / his usual - 1 (for the
 cards, debt then / debt at the start - 1), so below zero is the right way for every kind. A nudge unmeasured after 28 days is
 closed with effect null and never counted. A try is a nudge whose effect was measured; a win is a try where he tapped Did it AND
 the effect is below zero. Arms are recomputed from the kept outcomes and the feedback on every run, so a late tap still counts.
@@ -292,8 +293,9 @@ def phrase(style, t, *, months=None, streak=None):
 
 # ---------- measuring ----------
 
-def measure(e, rows, summary, readings, today):
-    """The effect of a kept nudge, or None while its 7 days are not all settled. Never invented: from history only."""
+def measure(e, rows, summary, readings, today, lag=SETTLE):
+    """The effect of a kept nudge, or None while its 7 days are not all settled (the days before today - lag; lag grows while
+    the bank data looks behind). Never invented: from history only."""
     since = parse_day(e.get("since"))
     t = e.get("target") or {}
     b = t.get("baseline")
@@ -301,14 +303,14 @@ def measure(e, rows, summary, readings, today):
         return None
     if t.get("type") == "series" and t.get("name") in SERIES_FIELD:
         window = [(since + timedelta(days=i)).isoformat() for i in range(WINDOW)]
-        settled = {r["day"]: r for r in series.settled(rows, today)}
+        settled = {r["day"]: r for r in series.settled(rows, today, lag)}
         if not all(d in settled for d in window):
             return None
         total = sum(settled[d][SERIES_FIELD[t["name"]]] for d in window)
         return round(total / b - 1, 3)
     if t.get("type") == "category":
         start = since + timedelta(days=(7 - since.weekday()) % 7)
-        if start + timedelta(days=6 + SETTLE) >= today:
+        if start + timedelta(days=6 + lag) >= today:
             return None
         wk = _weeks(summary)
         if start not in wk:
@@ -336,7 +338,7 @@ def step(state, *, plan, store, summary, profile, latest, habits_doc, rows, feed
     for e in st["kept"]:
         if e.get("closed"):
             continue
-        eff = measure(e, rows, summary, st["readings"], today)
+        eff = measure(e, rows, summary, st["readings"], today, series.lag_of(summary))
         if eff is not None:
             e["effect"], e["closed"] = eff, True
             measured += 1

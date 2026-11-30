@@ -26,7 +26,7 @@ together; the work is never done twice.
      → this repository only.
    - **Repository permissions → Actions: Read and write**. Nothing else (Metadata: read-only is added by GitHub on its own).
    - Copy it once into the tracker's `CREW_DISPATCH_TOKEN`, then redeploy the tracker.
-   With that token the tracker must start the run through the workflow endpoint:
+   An Actions-only token works with the workflow endpoint, so that is the one the tracker should call:
    `POST https://api.github.com/repos/<owner>/<name>/actions/workflows/crew.yml/dispatches` with
    `{"ref": "main", "inputs": {"early": "money"}}`. The workflow also accepts a `repository_dispatch` of type `money-changed`
    (`POST /repos/<owner>/<name>/dispatches`), and both do the same, but GitHub lets a fine-grained token call that one only with

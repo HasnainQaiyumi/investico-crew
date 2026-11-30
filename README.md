@@ -300,7 +300,8 @@ under his usual, weeks for a category, days his card debt did not grow) and `pla
 back to plain, and the ledger keeps the style really used. The style is chosen by Thompson sampling: each style has a Beta(1 + wins,
 1 + tries - wins) belief, one draw each from a generator seeded by the week (so the week's choice is reproducible), the highest
 draw wins. A try is a nudge whose effect was measured; a win is a try where he tapped Did it and the effect went the right way.
-The effect is measured from recorded history only, once every day of its window is settled (never today or the 2 days before):
+The effect is measured from recorded history only, once every day of its window is settled (never today or the 2 days before,
+nor the trailing quiet days while the bank data looks behind, so a gap is never read as a cheap day):
 the 7 days from the nudge for a series (their total over his usual week, minus 1), the first whole Monday week on or after it for a
 category, the first card-debt reading a week or more later for the cards (debt then over debt at the nudge, minus 1). A nudge not
 measurable after 28 days is closed with no effect and never counted. The arms are recomputed from the kept outcomes and the

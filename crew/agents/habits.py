@@ -250,7 +250,7 @@ def merchant_item(f, today, now):
             "line": merchant_line(f), "aedYear": None, "ttlH": 24 * 7}
 
 
-def score(doc, anomalies, rows, today, now):
+def score(doc, anomalies, rows, today, now, lag=series.SETTLE_DAYS):
     """Record newly flagged unusual days and score the ones CONFIRM_DAYS old. Pure apart from `doc`. (scored, dropped)."""
     for a in anomalies:
         if a.get("cut") is not None:
@@ -262,7 +262,7 @@ def score(doc, anomalies, rows, today, now):
         d = parse_day(pr.get("day"))
         if d is None or pr.get("kind") not in SERIES or not isinstance(pr.get("cut"), (int, float)):
             return scorecard.DROP
-        if (today - d).days < CONFIRM_DAYS:
+        if (today - d).days < max(CONFIRM_DAYS, lag + 1):      # not while the day is among the quiet days of lagging data
             return None
         r = vals.get(d.isoformat())
         if r is None:
@@ -294,7 +294,7 @@ def run(ctx):
     flags = merchant_flags(summary, today)
     out["merchants"] = flags
     doc = scorecard.load(ctx.store, "habits")
-    done, dropped = score(doc, out["anomalies"], series.days(ctx.store, summary), today, ctx.now)
+    done, dropped = score(doc, out["anomalies"], series.days(ctx.store, summary), today, ctx.now, series.lag_of(summary))
     out["scorecard"] = scorecard.card("habits", doc, card_line, ctx.now)
     scorecard.save(ctx.store, "habits", doc)
     ctx.store.put(OUT, out)

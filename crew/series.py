@@ -46,10 +46,18 @@ def days(store, summary=None):
     return merged(h if isinstance(h, dict) else None, summary)
 
 
-def settled(rows, today):
-    """Only the days before today - SETTLE_DAYS."""
-    cut = (today - timedelta(days=SETTLE_DAYS)).isoformat()
+def settled(rows, today, lag=SETTLE_DAYS):
+    """Only the days before today - lag (SETTLE_DAYS by default)."""
+    cut = (today - timedelta(days=lag)).isoformat()
     return [r for r in rows if r["day"] < cut]
+
+
+def lag_of(summary):
+    """How many of the latest days are not known yet: SETTLE_DAYS, or the trailing quiet days while the bank data looks behind
+    (inputs.stale), so a gap in the data is never read as a day of no spending."""
+    from . import inputs
+    behind, quiet = inputs.stale(summary or {})
+    return max(SETTLE_DAYS, quiet if behind else 0)
 
 
 def monthly_totals(rows, today):
