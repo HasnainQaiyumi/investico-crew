@@ -16,6 +16,7 @@ simulations fall back to their stated lognormal assumption (5% a year after infl
 codes only (the figures are public market data, but the rule is the same everywhere).
 """
 import csv
+import os
 import io
 import json
 import time
@@ -30,6 +31,9 @@ UA = "Mozilla/5.0 (compatible; crew-market/1.0)"
 TIMEOUT, MAX_BYTES = 20, 4_000_000
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/%s?interval=1mo&period1=0&period2=%d&events=div%%2Csplit"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CPIAUCSL"
+# FRED times out from GitHub's runners (30 Nov 2026: every run failed, so no market history was ever kept). A copy of the same
+# official series (US CPI-U, public data) ships with the code; the live file is used when it answers, else this copy.
+CPI_COPY = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "cpi_us.csv")
 STOCKS, BONDS, CASH, CASH_FUND = "VFINX", "VBMFX", "^IRX", "BIL"
 RANGE = {"stocks": (-0.35, 0.35), "bonds": (-0.12, 0.12), "cash": (-0.005, 0.02), "infl": (-0.03, 0.03)}
 MIN_MONTHS = 120
@@ -149,12 +153,16 @@ def gather(now, get=None, time_left=None):
         cash, cash_src = bill_returns(yahoo_levels(get(YAHOO % ("%5EIRX", end)), adjusted=False)), "Yahoo ^IRX (13-week T-bill yield / 12)"
     except Exception:  # noqa: BLE001 (the shorter T-bill fund instead)
         cash, cash_src = changes(yahoo_levels(get(YAHOO % (CASH_FUND, end)))), "Yahoo BIL (adjusted close, 1-3 month T-bills)"
-    infl = changes(cpi_levels(get(FRED)))
+    try:
+        infl, cpi_src = changes(cpi_levels(get(FRED))), "FRED CPIAUCSL (US consumer prices)"
+    except Exception:  # noqa: BLE001 (FRED often refuses cloud runners: the copy that ships with the code)
+        with open(CPI_COPY, "rb") as fh:
+            levels = cpi_levels(fh.read())
+        infl, cpi_src = changes(levels), "FRED CPIAUCSL (US consumer prices), stored copy to %s" % max(levels)
     rows = build(stocks, bonds, cash, infl, now.strftime("%Y-%m"))
     if len(rows) < MIN_MONTHS:
         raise MarketError("short window")
-    src = ["Yahoo VFINX (adjusted close, S&P 500 index fund)", "Yahoo VBMFX (adjusted close, total US bond index fund)", cash_src,
-           "FRED CPIAUCSL (US consumer prices)"]
+    src = ["Yahoo VFINX (adjusted close, S&P 500 index fund)", "Yahoo VBMFX (adjusted close, total US bond index fund)", cash_src, cpi_src]
     return rows, src
 
 

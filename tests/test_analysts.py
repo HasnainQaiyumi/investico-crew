@@ -138,6 +138,12 @@ class MarketTest(unittest.TestCase):
         rows, src = market.gather(NOW, fake_sources(fail=("IRX",)))
         self.assertIn("BIL", src[2])
 
+    def test_fred_refusing_uses_the_stored_copy_of_the_same_series(self):
+        # 30 Nov 2026: FRED timed out from every GitHub runner, so no market history was ever kept
+        rows, src = market.gather(NOW, fake_sources(fail=("fred",)))
+        self.assertIn("stored copy", src[3])
+        self.assertGreaterEqual(len(rows), market.MIN_MONTHS)
+
     def test_failure_keeps_the_last_copy_and_asks_again_in_six_hours(self):
         st = LocalStore(tempfile.mkdtemp())
         with mock.patch.object(market, "fetch", fake_sources()):
@@ -147,7 +153,7 @@ class MarketTest(unittest.TestCase):
         self.assertEqual(set(kept), {"at", "source", "months", "from", "to"})
         self.assertEqual(st.get(R.RUNS)["agents"]["market"]["next"], (NOW + timedelta(minutes=10080)).isoformat())
         later = NOW + timedelta(days=8)
-        with mock.patch.object(market, "fetch", fake_sources(fail=("fred",))):
+        with mock.patch.object(market, "fetch", fake_sources(fail=("VFINX",))):
             R.tick(st, "local", 30, now=later, out=io.StringIO(), agent_list=[R.REGISTRY["market"]])
         self.assertEqual(st.get(market.OUT), kept)
         rec = st.get(R.RUNS)["agents"]["market"]
