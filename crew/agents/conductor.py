@@ -17,7 +17,7 @@ the cash runs out before pay day is watch, 50% or higher urgent), the shifts (ki
 watch when the level went up, note when it went down; money at stake = the extra a day x 365) and the strategist (kind 'order',
 level note, its first step). The checker's `flags` join too (kinds 'plan_invest' and 'plan_spend', watch: planned investing that
 does not show in his invested total while the cards owe, or a month 25%+ over his spending plan), the same items it posts on the
-board. The app's own plan check (triage kind 'plan', one item for all its rows) is read through its rows (money/latest.json
+board. The app's own plan check (triage kind 'plan', or 'myplan' in newer copies; one item for all its rows) is read through its rows (money/latest.json
 `plan.rows`): each large row becomes a signal of the checker's kind for it (a spend row 'plan_spend', an invest row 'plan_invest',
 with that row's own line), so the two plan checks count as two voices on one finding; without a large row it stays its own kind
 ('plan_check'). When nothing is urgent, the strategist's first step is the focus and the top item moves to the next steps: the
@@ -38,6 +38,7 @@ CHECKER = "crew/checker/latest.json"
 FRESH_H = {RUNWAY: 6, SHIFTS: 36, STRATEGIST: 12, CHECKER: 18}
 CHECKER_KINDS = ("plan_invest", "plan_spend")
 ROW_KIND = {"spend": "plan_spend", "invest": "plan_invest"}     # the app's plan-check rows -> the checker's kinds
+KNOWLEDGE_PLAN = ("plan", "myplan")                            # the app's plan-check triage kind (renamed 'myplan' there)
 ORDER = "order"                                                 # the strategist's first step (never 'plan': the app uses that)
 SHORT_WATCH, SHORT_URGENT, SHIFT_DAYS = 0.2, 0.5, 60
 WHAT = {"spend": "daily spending", "delivery": "food delivery", "evening": "evening spending"}
@@ -105,7 +106,7 @@ def knowledge_signal(t, plan_rows=()):
     """The app's triage item as conductor signals. Its one 'plan' item becomes a signal per large row, of the checker's kind for
     that row and with that row's line, so it agrees with the checker's item on the same finding; without one, kind 'plan_check'."""
     base = {"level": t["level"], "aedYear": t.get("aedYear"), "source": "knowledge"}
-    if t["kind"] != "plan":
+    if t["kind"] not in KNOWLEDGE_PLAN:
         return [dict(base, kind=t["kind"], line=t["line"])]
     out = [dict(base, kind=ROW_KIND[r["kind"]], line=r["line"]) for r in plan_rows
            if r.get("large") is True and r.get("kind") in ROW_KIND and isinstance(r.get("line"), str) and r["line"]]

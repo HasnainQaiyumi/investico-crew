@@ -182,6 +182,7 @@ class ConductorPlanKindsTest(unittest.TestCase):
     def test_plan_item_without_rows_keeps_its_own_kind(self):
         triage = [{"kind": "plan", "level": "note", "aedYear": None, "line": "Your plan vs what happened."}]
         self.assertEqual([s["kind"] for s in conductor.signals([], triage)], ["plan_check"])
+        self.assertEqual([s["kind"] for s in conductor.signals([], [dict(triage[0], kind="myplan")])], ["plan_check"])
         self.assertEqual(conductor.plan_rows_of({"plan": {"rows": [{"kind": "spend"}, "x"]}}), [{"kind": "spend"}])
         self.assertEqual(conductor.plan_rows_of({"plan": None}), [])
 

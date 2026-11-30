@@ -112,7 +112,7 @@ the supervisor last.
 - **conductor** (every 30 min) ranks every kind of signal on the board, in the app's triage (when it is at most 12 hours old) and
   from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
   up, note when down; the strategist's first step, kind `order`, note; the checker's `flags`, watch) by level first, then by money at stake and how many independent sources
-  agree, and writes one focus. The app's own plan check (triage kind `plan`) is read through its rows: each large row counts as
+  agree, and writes one focus. The app's own plan check (triage kind `plan` or `myplan`) is read through its rows: each large row counts as
   the checker's kind for it (`plan_spend`, `plan_invest`), so both checks are two voices on one finding; with no large row it is
   `plan_check`. When nothing is urgent, the strategist's first step (kind `order`) is the focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
