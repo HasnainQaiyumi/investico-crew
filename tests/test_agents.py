@@ -418,7 +418,7 @@ class SupervisorTest(unittest.TestCase):
                            "freedom": {"at": (NOW - timedelta(minutes=40)).isoformat(), "fails": 0},
                            "conductor": {"at": (NOW - timedelta(minutes=5)).isoformat(), "fails": 0},
                            **{a: {"at": (NOW - timedelta(minutes=10)).isoformat(), "fails": 0}
-                              for a in ("history", "checker", "market", "shifts", "forecast", "runway", "strategist")}},
+                              for a in ("history", "checker", "market", "shifts", "forecast", "runway", "strategist", "goals", "invest")}},
                 "ticks": [(NOW - timedelta(hours=h)).isoformat() for h in (1, 2, 30)]}
         h = supervisor.health(runs, R.agents(), NOW, "github")
         self.assertEqual(h["late"], ["freedom"])
@@ -441,8 +441,10 @@ class SupervisorTest(unittest.TestCase):
 def small_crew():
     """The whole crew with small path counts and no network, so a full tick takes seconds."""
     import contextlib
-    from crew.agents import forecast, market, runway, strategist
+    from crew.agents import forecast, goals, invest, market, runway, strategist
     stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(goals, "CAP", 72 * 40))
+    stack.enter_context(mock.patch.object(invest, "fetch", side_effect=OSError("offline")))
     stack.enter_context(mock.patch.object(freedom, "CAP", 4000))
     stack.enter_context(mock.patch.object(strategist, "CAP", 23 * 100))
     stack.enter_context(mock.patch.object(strategist, "AFF_PATHS", 50))
@@ -459,7 +461,7 @@ class FullTickTest(unittest.TestCase):
         with small_crew():
             res = R.tick(st, "local", 60, now=NOW, out=io.StringIO())
         self.assertEqual(res["ran"], ["history", "checker", "market", "watcher", "habits", "freedom", "shifts", "forecast", "runway",
-                                      "strategist", "conductor", "supervisor"])
+                                      "strategist", "goals", "invest", "conductor", "supervisor"])
         runs = st.get(R.RUNS)
         self.assertEqual(set(runs), {"agents", "host", "at", "ticks"})
         for rec in runs["agents"].values():

@@ -20,7 +20,8 @@ python3 -m crew.ml fetch                       # the pinned model into the Huggi
 python3 -m crew.ml forecast [--local DIR]       # exam, forecast, write, under the lease
 ```
 
-The main tick stays standard library only; the market agent is the only one that calls out (Yahoo and FRED, no key). The one
+The main tick stays standard library only; the market and investing agents are the only ones that call out (Yahoo and FRED, no
+key). The one
 job that needs machine-learning packages (`crew/ml/`, below) runs in its own workflow and imports them only inside the functions
 that use them, so the tests run anywhere without them.
 
@@ -32,7 +33,8 @@ finance tracker: averages, days, cards, categories, freshness...), `money/latest
 `{salaryAed, payDay, rentAed, dailyAed, otherAed, investAed, at}`, typed in Knowledge, which keeps `salary` in step with it).
 Income comes from, in this order: the tracker's salary, a salary it detected, the plan's `salaryAed`, the Setup salary, then the
 flows. Planned spending a month = `rentAed` + `dailyAed` x 30.4 + `otherAed`. The watcher may also refresh
-`money/summary.json` itself (same shape, only when newer).
+`money/summary.json` itself (same shape, only when newer). The investing agent also reads `invest/holdings.json` when Knowledge
+writes one (a read-only IBKR snapshot, `[{symbol, units, valueUsd}]`).
 
 It **writes** only under `crew/`:
 
@@ -49,6 +51,8 @@ It **writes** only under `crew/`:
 | `crew/checker/latest.json` | checker | `{at, month, rows: [{kind, planned, actual, gap, line}], soFar: {month, days, daysInMonth, rows}, flags, needs, method}`: last month (and this one so far) against his plan |
 | `crew/market/returns.json` | market | `{at, source, months: [{m, stocks, bonds, cash, infl}], from, to}`: real monthly returns |
 | `crew/strategist/latest.json` | strategist | the best way to split his spare money, how it compares, what one-off spends cost (see below) |
+| `crew/goals/latest.json` | goals | one monthly split of his spare money across all his goals at once, and each goal's chance of being on time (see below) |
+| `crew/invest/latest.json` | invest | this month's buys: how much, in which funds, toward a target mix from his answers (see below); it never places an order |
 | `crew/runway/latest.json` | runway | `{at, paths, payday, daysLeft, liquidAed, pShort, low: {p10, p50}, needs}`: will the cash last to pay day |
 | `crew/shifts/latest.json` | shifts | `{at, series: [{name, day, before, after, prob}]}`: lasting changes in his daily spending, delivery, evenings |
 | `crew/forecast/latest.json` | forecast, or the ML job | `{at, by, month, model, revision, monthEnd, rest, exam: {n, maeModel, maeNaive, passed}, shown}`: this month's total (`by` "ml" or "tick") |
@@ -61,10 +65,24 @@ soonerThanYours}] (the top 5 plus 'what you do now', 'invest everything, ignore 
 5,000 to 100,000 AED), needs}` with `needs` null, `summary`, `salary` or `surplus`. `paths` x `policies` is how many futures were
 simulated. Every file under `crew/` that holds a simulated figure says how it was made in `method`.
 
+`crew/goals/latest.json`: `{at, paths, splits, method, inputsHash, goals: [{id, name, targetAed, by, pOnTime, medianMonths}],
+split: {cards, cushion, family, wedding, invest}, best: {id, name, pAll, breach, freeMonths, reached}, compare: [{id, name, split,
+pAll, breach, freeMedianMonths, pOnTime}], needs}`. Goal ids `cards`, `cushion`, `family`, `wedding`, `free`; `by` is `YYYY-MM` for
+a dated goal (the cards: 12 months from now; the wedding: its month) and null otherwise, and then `pOnTime` is null too. `split` is
+the chosen split's first average month in AED (the cards' interest included under `cards`). `needs` null, `summary`, `salary` or
+`surplus`.
+
+`crew/invest/latest.json`: `{at, month, investAed, target: [{ticker, name, role, share, why}], buys: [{ticker, name, role, aed, usd,
+priceUsd, priceAt, units, fraction}], holdingsSeen, drift: [{ticker, now, target}], method, line, needs}` with `needs` null, `plan`
+(no monthly plan to invest from), `prices` (a fund never priced: its units are null) or `cards` (cards that charge interest owe
+money: nothing is bought, unless the goals split gives investing money anyway). `units` are whole units at the last price;
+`fraction` is the same money as a fraction of a unit. It reads `invest/holdings.json` (`[{symbol, units, valueUsd}]`, a read-only
+IBKR snapshot) when Knowledge writes one.
+
 ## The agents
 
-In the order a tick runs them: history first, the weekly market download, the analysts, the strategist, then the conductor and
-the supervisor last.
+In the order a tick runs them: history first, the weekly market download, the analysts, the strategist, the goals and the
+investing agent, then the conductor and the supervisor last.
 
 - **history** (every 60 min) keeps a growing memory of his settled days in `crew/history/daily.json`: each summary's days are
   merged in (never today or the 2 days before it; not the trailing quiet days while the bank data looks behind); a day already
@@ -109,10 +127,16 @@ the supervisor last.
   below zero before the salary arrives; `low` the lowest balance on the way (1-in-10 bad and middle). Card bills and transfers are
   not modelled. needs: `salary` without a pay day, `summary` without a liquid balance or with under 28 settled days.
 - **strategist** (every 60 min, up to 300 s) compares ways of splitting his spare money each month (below).
+- **goals** (every 60 min, up to 240 s, after the strategist) splits his spare money across all his goals at once (below) and
+  writes `crew/goals/latest.json`.
+- **invest** (hourly check; works only when its inputs change or its prices are a day old) turns his planned monthly investing
+  into this month's buys (below). The only other agent that calls out: Yahoo's chart API for three fund prices, keyless.
 - **conductor** (every 30 min) ranks every kind of signal on the board, in the app's triage (when it is at most 12 hours old) and
   from the analysts' files (runway: a 20%+ chance of running short is watch, 50%+ urgent; shifts in the last 60 days: watch when
   up, note when down; the strategist's first step, kind `order`, note; the checker's `flags`, watch) by level first, then by money at stake and how many independent sources
-  agree, and writes one focus. The app's own plan check (triage kind `plan` or `myplan`) is read through its rows: each large row counts as
+  agree, and writes one focus. Two more kinds join: `goal` (the goals agent's least likely dated goal under its best split:
+watch when it is on time in under half the futures, note under 9 in 10, else ok and left out) and `invest` (this month's buy list, note; not while the investing
+agent waits for the cards or a plan). The app's own plan check (triage kind `plan` or `myplan`) is read through its rows: each large row counts as
   the checker's kind for it (`plan_spend`, `plan_invest`), so both checks are two voices on one finding; with no large row it is
   `plan_check`. When nothing is urgent, the strategist's first step (kind `order`) is the focus.
 - **supervisor** (every 15 min, last) marks agents that are late (no run within twice their interval, or the longer interval their
@@ -155,6 +179,47 @@ a card owes, or an emergency the month's saving pays, is not a breach. Score: th
 among plans with a breach chance of 5% or less; ties go to the smaller 90th percentile, then the smaller mean. The futures
 accumulate across runs until 1,000,000 simulated futures (futures x plans) and start again when the inputs change. Affordability
 re-runs the best plan on 2,000 common futures with a one-off spend now. The steps are plain sentences built from these numbers.
+
+**Goals (the multi-goal optimizer).** The same futures and money rules as the strategist (`crew.sim.walk_goals`), but each
+month's spare money, after every card's interest, is split across five places at once: the cards (costliest first), the emergency
+fund, the family fund, the wedding pot and the invested pot. Each takes its share up to what it still needs, and what does not fit
+(the cards cleared, a pot full, the wedding passed) flows on in that order, ending in the invested pot (`share_out`). The cash pots
+earn the T-bill return. A bad month (an emergency included) is paid from spare cash, then the emergency fund, the family fund and
+the wedding pot, and only then borrowed on the costliest card (a breach). The wedding pot is spent in the wedding's month; what it
+lacks then is paid the same way. Targets: the companion app's pots (`money/latest.json` `pots`: emergency, family, wedding, free),
+else 6 and 3 months of spending and the wedding from the interview; the card debt; work optional = the app's free pot (25 x a year
+of spending). Dated goals: the cards, clear within 12 months, and the wedding when the interview says within a year (its month =
+12 months after the profile was saved, `at` or `saved`; a month already past leaves it undated). The emergency fund, the family
+fund and work optional have no date (`pOnTime` null; `medianMonths` says how long they take, over every future, null when fewer
+than half get there; past 10 years counted to the year). The splits: a grid of 0, 25, 50, 75 or 100% to each goal that applies (at
+most 100% in all, the rest invested), the strategist's best order as shares of its first month (when at most 12 hours old) and,
+with a monthly plan, 'yours' (the planned amount invested first, the rest to the pots in order, then cash). Choice: the highest
+chance of meeting every dated goal on time (`pAll`, to the whole percent), then a breach chance of at most 5% (the strategist's
+rule), then the soonest work optional in the middle future, the smaller 90th percentile, the undated pots filled soonest, and the
+smaller mean. Common random numbers: every split
+walks the same futures (two identical splits score exactly the same; a test checks it, and that more money to a goal never lowers
+its own chance). The futures accumulate across runs up to 400,000 (futures x splits) and start again when the inputs change.
+
+**Invest (the investing agent).** It never places an order and has no way to: it only writes `crew/invest/latest.json`. Funds,
+Irish-domiciled UCITS ETFs on the London Stock Exchange in US dollars, accumulating, each checked to have Yahoo prices in USD
+(Nov 2026): VWRA.L (Vanguard FTSE All-World, stocks), AGGU.L (iShares Core Global Aggregate Bond, USD hedged, bonds), IB01.L
+(iShares USD Treasury Bond 0-1yr, cash). Examples of broad, cheap funds, not a recommendation of a product. The target mix is a
+rule table from the interview, never a forecast:
+
+| horizon answer | not loss-averse | loss-averse |
+|---|---|---|
+| Within 2 years | 30 / 30 / 40 | 20 / 30 / 50 |
+| In 3 to 7 years | 70 / 25 / 5 | 60 / 30 / 10 |
+| In 10+ years | 90 / 10 / 0 | 80 / 15 / 5 |
+| A mix of all three, or no answer | 70 / 25 / 5 | 60 / 30 / 10 |
+
+(stocks / bonds / cash, in percent). Loss-averse: 'Losing 1,000 AED hurts more', 'The sure 1,000 AED', or 'Sell to stop the
+bleeding' after a bad month. `investAed` = the monthly plan's `investAed`, capped by the goals split's `invest` (at most 12 hours
+old), else by the strategist's best first month, else by what he keeps a month. While cards that charge interest owe money nothing
+is bought (`needs` "cards", the strategist's order) unless the goals split gives investing money anyway. Dirhams to dollars at the
+peg (3.6725). Without holdings the money is split by the target shares; with `invest/holdings.json` it goes to the funds furthest
+below their share of (held + new money), never a sale, and `drift` gives each fund's share now against its target (other holdings
+are counted, not mixed in). Prices at most once a day, 20 s each; a failed download keeps the last price.
 
 **Shifts.** Bayesian online changepoint detection (Adams & MacKay 2007) on log(1 + AED) of settled days: the run-length posterior
 (how long ago the current stretch began) is updated each day with a constant hazard (1 in 120 days) and a normal-gamma model per
@@ -203,7 +268,7 @@ quantiles of each day ahead.
   that names the pinned revision (the weights only, never data), and the forecast step runs offline from the Hub with only the
   two database secrets.
 
-**Honesty labels.** Freedom and the strategist say 'simulated from history, not a promise' and name their market in `method`.
+**Honesty labels.** Freedom, the strategist and the goals agent say 'simulated from history, not a promise' and name their market in `method`.
 The runway says it is daily spending only. The forecast names the model it shows and its exam. Nothing is a prediction of a market.
 
 ## How they stay aligned

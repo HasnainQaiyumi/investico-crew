@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Run this agent now, due or not (history, market, watcher, habits, freedom, shifts, forecast, runway, strategist, conductor, supervisor); empty for none"
+        description: "Run this agent now, due or not (history, market, watcher, habits, freedom, shifts, forecast, runway, strategist, goals, invest, conductor, supervisor); empty for none"
         required: false
         default: ""
 

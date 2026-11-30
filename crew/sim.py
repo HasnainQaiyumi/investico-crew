@@ -304,3 +304,228 @@ def median_of(hist):
     hist = {int(k): int(v) for k, v in (hist or {}).items() if int(k) <= MAX_MONTHS}
     n = sum(hist.values())
     return at_rank(hist, n // 2) if n else None
+
+
+# ---- several goals at once (the goals agent) ------------------------------------------------------------------------------------
+# The same futures and the same rules for his money as `walk`, but the spare money of each month is split across five places at
+# once instead of filled one after the other: the cards (on top of their interest, costliest first), the emergency cushion, the
+# family fund, the wedding pot and the invested pot. Each takes its share up to what it still needs; what does not fit flows on in
+# that order (cards, cushion, family, wedding, then invested; or kept in cash for a plan that says so). The cash pots earn what cash
+# earns. A bad month (an emergency included) is paid from spare cash, then the cushion, the family fund and the wedding pot, and
+# only then borrowed on the costliest card (a breach, as in `walk`). The wedding pot is spent in the wedding's month: whatever it
+# lacks then is paid the same way, so a wedding that was not saved for runs the other pots down or is borrowed.
+POTS = ("cushion", "family", "wedding")
+GOALS = ("cards", "cushion", "family", "wedding", "free")
+
+
+class GoalWorld:
+    """His world plus the goals: the cash pots' targets and what each holds now (filled from his cash in the order cushion, family,
+    wedding when not told), the wedding's month (months from now, the pot is spent then; None: no date) and the months by which
+    the cards should be clear. Cash beyond what the pots hold is `extra`."""
+    __slots__ = ("w", "tgt", "have", "extra", "wedding_at", "cards_by")
+
+    def __init__(self, world, targets, have=None, wedding_at=None, cards_by=12):
+        self.w = world
+        self.tgt = [max(0.0, float((targets or {}).get(k) or 0)) for k in POTS]
+        left, self.have = max(0.0, world.C0), []
+        for k, t in zip(POTS, self.tgt):
+            want = t if have is None else min(t, max(0.0, float((have or {}).get(k) or 0)))
+            h = min(left, want)
+            self.have.append(h)
+            left -= h
+        self.extra = left
+        self.wedding_at = int(wedding_at) if wedding_at else None
+        self.cards_by = int(cards_by)
+
+
+class Split:
+    """A monthly split of the spare money left after the cards' interest: shares to the cards, the cushion, the family fund and the
+    wedding (the rest invested). With `fixed` (his own plan) that amount is invested first and the rest goes to the pots in order;
+    with `rest_cash` what fits nowhere stays in cash; with `excess` the cash beyond the pots today is shared out like a month's
+    spare money."""
+    __slots__ = ("id", "name", "shares", "fixed", "rest_cash", "excess")
+
+    def __init__(self, id, name, cards=0.0, cushion=0.0, family=0.0, wedding=0.0, fixed=None, rest_cash=False, excess=True):
+        self.id, self.name = id, name
+        self.shares = (float(cards), float(cushion), float(family), float(wedding))
+        self.fixed = None if fixed is None else max(0.0, float(fixed))
+        self.rest_cash, self.excess = rest_cash, excess
+
+
+def share_out(x, sp, room_cards, rooms):
+    """Pure: where x (spare money after the cards' interest) goes: (to the cards, [to the cushion, family, wedding], invested,
+    kept in cash). Each place takes its share up to its room; what does not fit flows on in order."""
+    if sp.fixed is not None:
+        inv = x if x < sp.fixed else sp.fixed
+        parts = (0.0, x - inv, 0.0, 0.0)
+    else:
+        sc, sk, sf, sw = sp.shares
+        parts = (x * sc, x * sk, x * sf, x * sw)
+        inv = x - parts[0] - parts[1] - parts[2] - parts[3]
+        inv = inv if inv > 0 else 0.0
+    c = parts[0] if parts[0] < room_cards else (room_cards if room_cards > 0 else 0.0)
+    carry = parts[0] - c
+    got = [0.0, 0.0, 0.0]
+    for i in range(3):
+        give = parts[i + 1] + carry
+        r = rooms[i]
+        q = give if give < r else (r if r > 0 else 0.0)
+        got[i] = q
+        carry = give - q
+    if sp.rest_cash:
+        return c, got, inv, carry
+    return c, got, inv + carry, 0.0
+
+
+def walk_goals(f, g, sp, max_months=MAX_MONTHS, breach_months=BREACH_MONTHS):
+    """One future under one split. Returns ([months until each of GOALS was reached, or None], breached).
+
+    cards: clear (0 when nothing owed); cushion, family: the pot first held its target; wedding: the pot held its target by the
+    wedding's month (None when it did not, or later); free: invested + cushion + family + spare cash - card debt reached 25 x a year
+    of spending. The walk ends once work optional is reached and the wedding's month has passed, or after max_months."""
+    w = g.w
+    gs, gc, gd, rs, sh = f.gs, f.gc, f.gd, f.rs, f.sh
+    L = len(gs)
+    S, s, target = w.S, w.s, w.target
+    owed = [o for o, _r in w.debts] or [0.0]
+    grow = [1.0 + r for _o, r in w.debts] or [1.0 + w.borrow]
+    n = len(owed)
+    pot, tgt = list(g.have), g.tgt
+    E, V = g.extra, w.V0
+    wat = g.wedding_at
+    wed_open = tgt[2] > 0
+    breached = False
+    D = sum(owed)
+    res = [0 if D <= 0 else None, None, None, None, None]
+    for i in range(3):
+        if tgt[i] > 0 and pot[i] >= tgt[i] - 0.5:
+            res[i + 1] = 0
+
+    def pay(amount):
+        left = amount
+        for i in range(n):
+            if left <= 0:
+                break
+            if owed[i] > 0:
+                q = owed[i] if owed[i] < left else left
+                owed[i] -= q
+                left -= q
+        return amount - left
+
+    def rooms():
+        return [tgt[0] - pot[0], tgt[1] - pot[1], (tgt[2] - pot[2]) if wed_open else 0.0]
+
+    def draw(need):
+        """Pay `need` from spare cash, then the pots in order; return what is left to borrow."""
+        nonlocal E
+        q = E if E < need else need
+        E -= q
+        need -= q
+        for i in range(3):
+            if need <= 0:
+                break
+            q = pot[i] if pot[i] < need else need
+            pot[i] -= q
+            need -= q
+        return need
+
+    if sp.excess and E > 0:
+        x, E = E, 0.0
+        c, got, inv, cash = share_out(x, sp, D, rooms())
+        pay(c)
+        for i in range(3):
+            pot[i] += got[i]
+        V += inv
+        E += cash
+        D = sum(owed)
+        if D < 0.005 and res[0] is None:
+            res[0] = 0
+    for t in range(max_months):
+        if t == L:
+            f.grow(MORE)
+            L = len(gs)
+        V *= gs[t]
+        k = gc[t]
+        E *= k
+        pot[0] *= k
+        pot[1] *= k
+        pot[2] *= k
+        x = s if rs is None else s - S * (rs[t] - 1.0)
+        if sh is not None and t in sh:
+            x -= S
+        if D > 0:
+            d, due = gd[t], 0.0
+            for i in range(n):
+                o = owed[i]
+                if o > 0:
+                    gg = o * grow[i] * d
+                    if gg > o:
+                        due += gg - o
+                    owed[i] = gg
+            if x > 0:
+                x -= pay(x if x < due else due)
+            D = sum(owed)
+        if x > 0:
+            c, got, inv, cash = share_out(x, sp, D, rooms())
+            if c > 0:
+                pay(c)
+                D = sum(owed)
+            pot[0] += got[0]
+            pot[1] += got[1]
+            pot[2] += got[2]
+            V += inv
+            E += cash
+        elif x < 0:
+            rest = draw(-x)
+            if rest > 0:
+                owed[0] += rest
+                D += rest
+                if t < breach_months:
+                    breached = True
+        if wed_open:
+            if res[3] is None and pot[2] >= tgt[2] - 0.5:
+                res[3] = t + 1
+            if wat is not None and t + 1 >= wat:      # the wedding: the pot is spent, anything it lacks comes from the rest
+                short = tgt[2] - pot[2]
+                if short > 0:
+                    pot[2] = 0.0
+                    rest = draw(short)
+                    if rest > 0:
+                        owed[0] += rest
+                        D += rest
+                        if t < breach_months:
+                            breached = True
+                else:
+                    E += -short
+                    pot[2] = 0.0
+                wed_open = False
+        if D > 0 and D < 0.005:
+            for i in range(n):
+                owed[i] = 0.0
+            D = 0.0
+        if res[0] is None and D <= 0:
+            res[0] = t + 1
+        if res[1] is None and tgt[0] > 0 and pot[0] >= tgt[0] - 0.5:
+            res[1] = t + 1
+        if res[2] is None and tgt[1] > 0 and pot[1] >= tgt[1] - 0.5:
+            res[2] = t + 1
+        if res[4] is None and V + pot[0] + pot[1] + E - D >= target:
+            res[4] = t + 1
+        if res[4] is not None and (not wed_open or wat is None):
+            break
+    return res, breached
+
+
+def first_split(g, sp):
+    """Where the average month's spare money goes in the first month under the split, in AED: {cards (their interest included),
+    cushion, family, wedding, invest}. Cash kept aside by a plan that keeps the rest in cash is counted under the cushion."""
+    w = g.w
+    x = w.s
+    D = sum(o for o, _r in w.debts)
+    interest = sum(o * r for o, r in w.debts)
+    paid = min(max(0.0, x), interest)
+    x -= paid
+    rooms = [g.tgt[0] - g.have[0], g.tgt[1] - g.have[1], g.tgt[2] - g.have[2]]
+    c, got, inv, cash = share_out(max(0.0, x), sp, D, rooms) if x > 0 else (0.0, [0.0, 0.0, 0.0], 0.0, 0.0)
+    return {"cards": round(paid + c), "cushion": round(got[0] + cash), "family": round(got[1]), "wedding": round(got[2]),
+            "invest": round(inv)}

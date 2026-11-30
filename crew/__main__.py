@@ -65,6 +65,12 @@ def status(store, out=None):
     rw = doc("crew/runway/latest.json")
     say("runway", "paths=%d" % int(rw.get("paths") or 0), "needs=" + runtime.safe_code(rw.get("needs") or "none"), out=out)
     say("shifts", "found=%d" % len(doc("crew/shifts/latest.json").get("series") or []), out=out)
+    gl = doc("crew/goals/latest.json")
+    say("goals", "paths=%d" % int(gl.get("paths") or 0), "splits=%d" % int(gl.get("splits") or 0),
+        "goals=%d" % len(gl.get("goals") or []), "needs=" + runtime.safe_code(gl.get("needs") or "none"), out=out)
+    iv = doc("crew/invest/latest.json")
+    say("invest", "buys=%d" % len(iv.get("buys") or []), "held=%d" % int(bool(iv.get("holdingsSeen"))),
+        "needs=" + runtime.safe_code({"cards": "debt"}.get(iv.get("needs"), iv.get("needs")) or "none"), out=out)
     fc = doc("crew/forecast/latest.json")
     say("forecast", "origins=%d" % int((fc.get("exam") or {}).get("n") or 0), "shown=%d" % int(bool(fc.get("shown"))), out=out)
 
