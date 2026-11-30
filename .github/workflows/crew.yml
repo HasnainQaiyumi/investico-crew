@@ -4,7 +4,7 @@ name: crew
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"     # off the busy :00/:15/:30/:45 minutes, where GitHub drops the most scheduled runs
   workflow_dispatch:
     inputs:
       force:
