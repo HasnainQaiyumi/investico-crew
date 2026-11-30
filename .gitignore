@@ -5,3 +5,4 @@ __pycache__/
 data/
 .crew-data/
 .hf/
+!crew/data/
